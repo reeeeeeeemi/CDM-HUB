@@ -47,11 +47,12 @@ const mondayOf = (d) => addDays(d, -((d.getDay() + 6) % 7));
  * Ce qui attend un geste de ta part, sur les plans à venir : un sondage de
  * date où tu n'as pas voté, sinon une réponse que tu n'as pas donnée. Un
  * seul motif par event, le plus urgent. Le lieu, lui, ne réclame rien : il
- * se règle sans toi.
+ * se règle sans toi. Un plan où tu t'es dit pas dispo ne réclame plus rien
+ * non plus, même si sa date se vote encore.
  */
 function toPlay(events, me) {
   return events
-    .filter((ev) => !isPast(ev))
+    .filter((ev) => !isPast(ev) && ev.rsvps?.[me] !== "out")
     .flatMap((ev) => {
       const votedDate = (ev.datePoll || []).some((o) => o.votes.includes(me));
       if (!ev.date && (ev.datePoll || []).length > 0 && !votedDate) return [{ ev, why: "Vote pour la date", icon: CalendarClock }];

@@ -6,6 +6,14 @@ export const dynamic = "force-dynamic";
 
 type Row = PushTarget & { event_id: string; title: string; joined: number };
 type Birthday = PushTarget & { pseudo: string; age: number };
+type PollReminder = PushTarget & {
+  event_id: string;
+  title: string;
+  kind: "date_votes" | "place_votes" | "week";
+  poll: "date" | "place";
+  voters: number;
+  leaders: string[];
+};
 
 /**
  * Le récapitulatif du matin : qui s'est ajouté depuis hier sur les plans où
@@ -66,8 +74,9 @@ export async function GET(request: Request) {
   }
 
   const birthdays = await sendBirthdays(supabase, secret);
+  const polls = await sendPollReminders(supabase, secret);
 
-  return Response.json({ devices: byDevice.size, sent, birthdays });
+  return Response.json({ devices: byDevice.size, sent, birthdays, polls });
 }
 
 /**
@@ -87,6 +96,55 @@ async function sendBirthdays(supabase: Awaited<ReturnType<typeof createClient>>,
       url: "/",
       // Une par personne fêtée : deux annivs le même jour, deux notifications.
       tag: `birthday:${b.pseudo}`,
+    });
+    sent += res.sent;
+  }
+  return { sent };
+}
+
+/** « 2027-03-13 » → « sam. 13 mars » ; « 2027-03-13/2027-03-15 » → « sam. 13 – lun. 15 mars ». */
+function dayLabel(iso: string) {
+  return new Date(iso + "T12:00:00Z").toLocaleDateString("fr-FR", {
+    weekday: "short", day: "numeric", month: "long", timeZone: "Europe/Paris",
+  });
+}
+function optionLabel(poll: PollReminder["poll"], raw: string) {
+  if (poll === "place") return raw;
+  const [start, end] = raw.split("/");
+  return end ? `${dayLabel(start)} – ${dayLabel(end)}` : dayLabel(start);
+}
+
+/** Le texte de la relance, sur le ton du groupe. */
+function pollReminderText(r: Pick<PollReminder, "kind" | "poll" | "leaders">) {
+  const leaders = r.leaders.map((l) => optionLabel(r.poll, l));
+  const verdict =
+    leaders.length === 1
+      ? `${leaders[0]} l'emporte, à toi de valider !`
+      : leaders.length > 1
+        ? `${leaders.join(" et ")} à égalité, à toi de trancher !`
+        : "à toi de faire voter la bande !";
+  return r.kind === "week"
+    ? `Ton sondage prend la poussière depuis une semaine 🕸️ ${verdict}`
+    : `Les votes sont tombés 🗳️ ${verdict}`;
+}
+
+/**
+ * Les relances de sondage, pour le créateur de l'event. La base choisit qui
+ * relancer et note l'envoi dans la même transaction (poll_reminders_pending) :
+ * jamais deux fois la même relance, jamais deux le même jour pour un event.
+ * Toucher la notification ouvre la fiche sur le sondage.
+ */
+async function sendPollReminders(supabase: Awaited<ReturnType<typeof createClient>>, secret: string) {
+  const { data, error } = await supabase.rpc("poll_reminders_pending", { secret });
+  if (error) return { error: error.message };
+
+  let sent = 0;
+  for (const r of (data ?? []) as PollReminder[]) {
+    const res = await sendPush([r], {
+      title: r.title,
+      body: pollReminderText(r),
+      url: `/event/${r.event_id}?poll=${r.poll}`,
+      tag: `poll:${r.event_id}`,
     });
     sent += res.sent;
   }
