@@ -163,11 +163,11 @@ declare u uuid;
 begin
   foreach u in array moved loop
     users  := users  || u;
-    bodies := bodies || case k
+    bodies := bodies || (case k
       when 'hosting' then 'Une place s''est libérée : tu dors chez ' || public.seat_pseudo(ev, host) || ' 🎉'
-      else 'Un siège s''est libéré : tu montes avec ' || public.seat_pseudo(ev, host) || ' 🚗' end;
+      else 'Un siège s''est libéré : tu montes avec ' || public.seat_pseudo(ev, host) || ' 🚗' end);
     users  := users  || host;
-    bodies := bodies || public.seat_pseudo(ev, u) || ' passe de la file d''attente à ta liste';
+    bodies := bodies || (public.seat_pseudo(ev, u) || ' passe de la file d''attente à ta liste');
   end loop;
 end $$;
 
@@ -488,20 +488,26 @@ create trigger event_rsvps_seat_follow
 --  5. Les droits
 -- ------------------------------------------------------------
 
-revoke execute on function public.seat_capacity(text, uuid, uuid)  from public;
-revoke execute on function public.seat_used(text, uuid, uuid)      from public;
-revoke execute on function public.seat_lock(text, uuid, uuid)      from public;
-revoke execute on function public.seat_pseudo(uuid, uuid)          from public;
-revoke execute on function public.seat_promote(text, uuid, uuid)   from public;
-revoke execute on function public.seat_targets(uuid, uuid[], text[]) from public;
-revoke execute on function public.seat_promoted_texts(text, uuid, uuid, uuid[], uuid[], text[]) from public;
-revoke execute on function public.seat_guard(text, uuid)           from public;
-revoke execute on function public.seat_join(text, uuid, uuid)      from public;
-revoke execute on function public.seat_leave(text, uuid)           from public;
-revoke execute on function public.seat_plus_one(text, uuid, boolean) from public;
-revoke execute on function public.seat_kick(text, uuid, uuid)      from public;
-revoke execute on function public.seat_release_all(text, uuid)     from public;
-revoke execute on function public.seat_sync(text, uuid)            from public;
+-- Supabase accorde l'exécution à anon et authenticated directement :
+-- la retirer à public seul ne suffit pas.
+revoke execute on function public.seat_capacity(text, uuid, uuid) from public, anon, authenticated;
+revoke execute on function public.seat_used(text, uuid, uuid) from public, anon, authenticated;
+revoke execute on function public.seat_lock(text, uuid, uuid) from public, anon, authenticated;
+revoke execute on function public.seat_pseudo(uuid, uuid) from public, anon, authenticated;
+revoke execute on function public.seat_promote(text, uuid, uuid) from public, anon, authenticated;
+revoke execute on function public.seat_targets(uuid, uuid[], text[]) from public, anon, authenticated;
+revoke execute on function public.seat_promoted_texts(text, uuid, uuid, uuid[], uuid[], text[]) from public, anon, authenticated;
+revoke execute on function public.seat_guard(text, uuid) from public, anon, authenticated;
+revoke execute on function public.seat_join(text, uuid, uuid) from public, anon, authenticated;
+revoke execute on function public.seat_leave(text, uuid) from public, anon, authenticated;
+revoke execute on function public.seat_plus_one(text, uuid, boolean) from public, anon, authenticated;
+revoke execute on function public.seat_kick(text, uuid, uuid) from public, anon, authenticated;
+revoke execute on function public.seat_release_all(text, uuid) from public, anon, authenticated;
+revoke execute on function public.seat_sync(text, uuid) from public, anon, authenticated;
+-- Les déclencheurs ne s'appellent pas à la main non plus.
+revoke execute on function public.seat_offer_floor()  from public, anon, authenticated;
+revoke execute on function public.seat_offer_follow() from public, anon, authenticated;
+revoke execute on function public.seat_rsvp_follow()  from public, anon, authenticated;
 
 -- Seuls les gestes sont appelables ; les briques restent internes.
 grant execute on function public.seat_join(text, uuid, uuid)        to authenticated;

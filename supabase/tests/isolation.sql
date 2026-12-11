@@ -193,6 +193,18 @@ begin
     raise exception 'FUITE : B-un s''inscrit chez A-un à la main';
   exception when insufficient_privilege then null;
   end;
+  -- Les briques internes ne s'appellent pas : seat_targets rendrait les
+  -- abonnements push de n'importe qui.
+  begin
+    perform * from public.seat_targets('aaaaaaaa-0000-0000-0000-0000000000e1', array['aaaaaaaa-0000-0000-0000-0000000000a1'::uuid], array['x']);
+    raise exception 'FUITE : B-un lit les abonnements push via seat_targets';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.seat_promote('hosting', 'aaaaaaaa-0000-0000-0000-0000000000e1', 'aaaaaaaa-0000-0000-0000-0000000000a1');
+    raise exception 'FUITE : B-un fait avancer la file de A-un';
+  exception when insufficient_privilege then null;
+  end;
 end $$;
 
 -- Ni rôle ni groupe ne se changent à la main.
