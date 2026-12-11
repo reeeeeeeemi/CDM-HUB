@@ -1,0 +1,7 @@
+.sk{max-width:560px;margin:0 auto;min-height:100dvh;padding:18px 18px 0;background:#F4F2ED;}
+.sk-title{width:46%;height:30px;border-radius:10px;margin:6px 0 22px;}
+.sk-card{height:64px;border-radius:16px;margin-bottom:10px;}
+.sk-card.tall{height:150px;}
+.sk-title,.sk-card{background:linear-gradient(90deg,#E9E5DC 0%,#F1EEE7 50%,#E9E5DC 100%);background-size:200% 100%;animation:skShine 1.2s ease-in-out infinite;}
+@keyframes skShine{from{background-position:100% 0}to{background-position:-100% 0}}
+@media (prefers-reduced-motion:reduce){.sk-title,.sk-card{animation:none;}}

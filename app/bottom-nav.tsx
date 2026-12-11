@@ -14,6 +14,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { CalendarDays, List, MapPin, Plus, Sparkles, Sun, UserRound } from "lucide-react";
 
 import { afterOverlayBack, useCloseOnBack } from "./close-on-back";
@@ -32,14 +33,21 @@ const TABS: { key: Tab; label: string; href: string; Icon: typeof List }[] = [
 /** Émis quand on retouche l'onglet ouvert : la page remonte, les menus se ferment. */
 export const RETAP = "nav:retap";
 
-export default function BottomNav({ active, onAdd, dot = false }: {
+export default function BottomNav({ active, onAdd, onTab, dot = false }: {
   /** Sur une sous-page (le groupe), l'onglet de son parent : Moi. */
   active: Tab;
   onAdd: (scale: Scale) => void;
+  /** Laisse la page changer d'onglet elle-même ; vrai si elle s'en est chargée. */
+  onTab?: (tab: Tab) => boolean;
   /** Point rouge sur Events : quelque chose attend ta réponse, ou un chat a parlé. */
   dot?: boolean;
 }) {
   const [picking, setPicking] = useState(false);
+  // L'onglet touché s'allume tout de suite, sans attendre la page : le
+  // serveur peut mettre un moment à répondre, l'appui doit se voir.
+  const [pending, setPending] = useState<{ tab: Tab; from: string } | null>(null);
+  const pathname = usePathname();
+  const shown = pending && pending.from === pathname ? pending.tab : active;
   const stopPicking = useCallback(() => setPicking(false), []);
   // Le retour du navigateur (le geste de bord, le bouton d'Android) ferme le
   // panneau au lieu de quitter la page.
@@ -60,15 +68,19 @@ export default function BottomNav({ active, onAdd, dot = false }: {
   };
 
   const tab = (t: (typeof TABS)[number]) => {
-    const on = active === t.key;
+    const on = shown === t.key;
     return (
       <Link key={t.key} href={t.href} className={"bn-tab" + (on ? " on" : "")} aria-current={on ? "page" : undefined}
         onClick={(e) => {
           // Retoucher l'onglet ouvert remonte en haut, comme partout ailleurs.
-          if (!on || window.location.pathname !== t.href) return;
-          e.preventDefault();
-          window.scrollTo({ top: 0, behavior: "smooth" });
-          window.dispatchEvent(new Event(RETAP));
+          if (active === t.key && window.location.pathname === t.href) {
+            e.preventDefault();
+            window.scrollTo({ top: 0, behavior: "smooth" });
+            window.dispatchEvent(new Event(RETAP));
+            return;
+          }
+          if (onTab?.(t.key)) { e.preventDefault(); return; }
+          setPending({ tab: t.key, from: pathname });
         }}>
         <span className="bn-ic">
           <t.Icon size={22} strokeWidth={on ? 2.5 : 1.9} />
