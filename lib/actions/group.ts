@@ -125,7 +125,7 @@ export async function setGroupMuted(groupId: string, muted: boolean) {
     .eq("user_id", user.id);
 
   if (error) return { error: error.message };
-  revalidatePath("/reglages");
+  revalidatePath("/moi");
   return {};
 }
 

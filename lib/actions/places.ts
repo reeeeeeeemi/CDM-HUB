@@ -36,7 +36,7 @@ export async function savePlace(groupId: string, id: string | null, place: Place
   if (error) return { error: error.message };
 
   revalidatePath("/");
-  revalidatePath("/reglages");
+  revalidatePath("/moi");
   return { id: data.id as string };
 }
 
@@ -47,6 +47,6 @@ export async function deletePlace(id: string) {
   if (error) return { error: error.message };
 
   revalidatePath("/");
-  revalidatePath("/reglages");
+  revalidatePath("/moi");
   return {};
 }

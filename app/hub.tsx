@@ -4,7 +4,6 @@ import { cookies } from "next/headers";
 import { createClient, currentUser } from "@/lib/supabase/server";
 
 import CrewHub from "./crew-hub";
-import { setNotifyCity } from "@/lib/actions/profile";
 import { APP_NAME } from "@/lib/brand";
 import { GROUP_COOKIE, toGroup, type Group, type GroupChip, type Role } from "@/lib/group";
 import { signOut } from "./login/actions";
@@ -101,21 +100,24 @@ export async function readViewer(prefer?: string): Promise<Viewer | null> {
  * L'app elle-même. `initialEvent` ouvre directement une fiche : c'est ce qui
  * arrive quand on suit un lien partagé ou qu'on touche une notification.
  */
-export function Hub({ viewer, initialEvent, openChat = false }: { viewer: Viewer; initialEvent?: string; openChat?: boolean }) {
+export function Hub({ viewer, initialEvent, openChat = false, view = "list" }: {
+  viewer: Viewer; initialEvent?: string; openChat?: boolean;
+  /** L'onglet de la barre du bas : Events (/) ou Agenda (/agenda). */
+  view?: "list" | "cal";
+}) {
   // `me` est l'identifiant : c'est lui qui sert aux comparaisons et qui part
   // en base. Le pseudo ne sert qu'à l'affichage.
   return (
     <CrewHub
       me={viewer.id}
       meName={viewer.pseudo}
-      onSignOut={signOut}
       notifyCity={viewer.city}
-      onSetCity={setNotifyCity}
       initialEvent={initialEvent}
       openChat={openChat}
       group={viewer.group!}
       groups={viewer.groups}
       remember={viewer.remember}
+      view={view}
     />
   );
 }

@@ -2,11 +2,11 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef, createContext, useContext } from "react";
 import {
-  Plus, Users, CalendarDays, MapPin, ChevronLeft, ChevronDown, Check, HelpCircle,
+  Plus, CalendarDays, MapPin, ChevronLeft, ChevronDown, Check, HelpCircle,
   X, Trash2, Sparkles, Wallet, MessageCircle, Link2,
   ExternalLink, ListTodo, CheckCircle2, Circle, CalendarClock, Lock,
   Car, Plane, TrainFront, UserPlus, Navigation, AlertTriangle, CalendarPlus,
-  House, Map as MapIcon, MapPinned, ShoppingCart, BedDouble, Share2, Settings2, Pencil, BellRing, KeyRound, Building, Cake, Wifi, Copy,
+  House, Map as MapIcon, MapPinned, ShoppingCart, BedDouble, Share2, Pencil, BellRing, KeyRound, Building, Cake, Wifi, Copy,
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ *
@@ -27,7 +27,10 @@ import { cityEmoji as cityEmojiIn, groupBadge } from "@/lib/group";
 import { rememberGroup, openGroup } from "@/lib/actions/group";
 import { notifyNewEvent, notifyEventActivity, notifyAttendees, nudgeEvent, notifyChat } from "@/lib/actions/push";
 import Chat, { CHAT_CSS } from "./chat";
-import Home from "./home";
+import Home, { needsYou } from "./home";
+import BottomNav, { RETAP } from "./bottom-nav";
+import { useCloseOnBack, afterOverlayBack } from "./close-on-back";
+import { useRouter } from "next/navigation";
 
 // ---------- config ----------
 // Les catégories viennent du catalogue (lib/catalog.ts) ; chaque groupe en
@@ -256,34 +259,6 @@ function googleCalUrl(ev) {
   return "https://calendar.google.com/calendar/render?" + p.toString();
 }
 
-// ---------- retour navigateur ----------
-/**
- * Empile une entrée d'historique tant qu'une vue superposée est ouverte —
- * fiche d'event, formulaire de création — et la referme quand le navigateur
- * revient en arrière.
- *
- * Sans ça l'app ne navigue nulle part aux yeux du navigateur : ouvrir un
- * event ne change qu'un état React. Le geste de bord sur iOS et le bouton
- * retour sur Android quittaient donc l'app au lieu de revenir à la liste.
- *
- * `close` doit être stable (useCallback) : une fonction recréée à chaque
- * rendu relancerait l'effet, et empilerait une entrée par rendu.
- */
-function useCloseOnBack(open, close) {
-  useEffect(() => {
-    if (!open) return;
-    window.history.pushState({ hubOverlay: true }, "");
-    const onPop = () => close();
-    window.addEventListener("popstate", onPop);
-    return () => {
-      window.removeEventListener("popstate", onPop);
-      // Fermeture par un bouton de l'app : l'entrée empilée n'a plus d'objet.
-      // La retirer évite de laisser derrière soi un retour qui ne fait rien.
-      if (window.history.state?.hubOverlay) window.history.back();
-    };
-  }, [open, close]);
-}
-
 /**
  * Champ de lieu, avec rappel de ce que le groupe a déjà saisi.
  *
@@ -338,17 +313,86 @@ function PlaceInput({ value, onChange, places, placeholder, onEnter, saved = [],
   );
 }
 
+
+// ---------- création d'un event ----------
+/** Les lieux déjà écrits par le groupe : ceux des events et ceux des sondages. */
+function knownPlaces(events) {
+  const all = new Set();
+  events.forEach((e) => {
+    if (e.place) all.add(e.place.trim());
+    (e.placePoll || []).forEach((o) => o.label && all.add(o.label.trim()));
+  });
+  return [...all].filter(Boolean).sort((a, b) => a.localeCompare(b, "fr"));
+}
+
+const newEventRow = (e, me) => ({ ...e, id: uid(), createdBy: me, createdAt: Date.now() });
+
+/**
+ * Écrit un nouvel event, son créateur chaud par défaut, et l'annonce.
+ * Renvoie la première erreur de la base, s'il y en a une.
+ */
+async function createEvent(row, me, groupId) {
+  const made = await db.insertEvent(row, me, groupId);
+  if (made?.error) return made;
+  // Le créateur est chaud par défaut : une ligne de plus, à part.
+  const rsvp = await db.setRsvp(row.id, me, "in");
+  if (rsvp?.error) return rsvp;
+  // Règles 1 et 2 : big event pour tout le groupe, plan du quotidien pour
+  // ceux qui vivent dans la ville. La base tranche, on ne fait qu'annoncer.
+  // Volontairement sans await : une notification qui échoue ne doit pas
+  // remonter comme un échec de création.
+  notifyNewEvent(row.id, row.title, row.scale, row.city || "", fmtRange(row.date, row.endDate)).catch(() => {});
+  return {};
+}
+
+/**
+ * Le formulaire de création, hors du hub : sur Lieux et Moi, le + de la barre
+ * du bas l'ouvre par-dessus la page. Les suggestions de lieux viennent du
+ * dernier chargement du hub, rafraîchi derrière. L'entrée d'historique est
+ * l'affaire de qui l'ouvre (voir app/tab-nav.tsx).
+ */
+export function QuickAdd({ me, group, scale, onClose }) {
+  const router = useRouter();
+  const [hub, setHub] = useState(() => db.cachedHub(group.id));
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    db.loadHub(group.id).then(setHub).catch(() => {});
+  }, [group.id]);
+  const places = useMemo(() => knownPlaces(hub?.events || []), [hub]);
+
+  const save = async (e) => {
+    const row = newEventRow(e, me);
+    const { error } = await createEvent(row, me, group.id);
+    if (error) { setErr(error.message || "La création a échoué."); return; }
+    afterOverlayBack(() => router.push(`/event/${row.id}`));
+    onClose();
+  };
+
+  return (
+    <GroupCtx.Provider value={group}>
+      {/* .root porte les couleurs du hub ; à hauteur nulle, il ne pousse rien. */}
+      <div className="root" style={{ minHeight: 0 }}>
+        <style>{CSS}</style>
+        {err && <div className="load-err qa-err" role="alert"><AlertTriangle size={15} /><span>{err}</span></div>}
+        <EventForm defScale={scale} onClose={onClose} onSave={save} places={places} savedPlaces={hub?.places || []} />
+      </div>
+    </GroupCtx.Provider>
+  );
+}
+
 // ---------- app ----------
 /**
  * `me` vient du compte connecté (voir app/page.tsx). Quand il est fourni,
  * l'écran Onboarding ne s'affiche plus : l'identité est déjà connue.
  *
- * @param {{ me?: string | null, meName?: string, onSignOut?: (() => void | Promise<void>) | null,
- *          notifyCity?: string, onSetCity?: ((city: string) => void) | null,
+ * `view` dit quel onglet de la barre du bas on regarde : la liste (/) ou le
+ * calendrier (/agenda).
+ *
+ * @param {{ me?: string | null, meName?: string, notifyCity?: string,
  *          initialEvent?: string | null, openChat?: boolean, group: import("@/lib/group").Group,
- *          groups?: import("@/lib/group").GroupChip[], remember?: boolean }} props
+ *          groups?: import("@/lib/group").GroupChip[], remember?: boolean, view?: "list" | "cal" }} props
  */
-export default function App({ me: meFromAuth = null, meName = "", onSignOut = null, notifyCity = "", onSetCity = null, initialEvent = null, openChat = false, group, groups = [], remember = false }) {
+export default function App({ me: meFromAuth = null, meName = "", notifyCity = "", initialEvent = null, openChat = false, group, groups = [], remember = false, view = "list" }) {
   const [me, setMe] = useState(meFromAuth);
   const cities = useMemo(() => ({
     list: group.cities.map((c) => c.name),
@@ -367,6 +411,8 @@ export default function App({ me: meFromAuth = null, meName = "", onSignOut = nu
   // Renseigné quand on arrive par un lien partagé ou une notification.
   const [selected, setSelected] = useState(initialEvent || null);
   const [modal, setModal] = useState(null);
+  // Le genre de plan choisi depuis le + de la barre du bas.
+  const [newScale, setNewScale] = useState("daily");
   const [loading, setLoading] = useState(!cached);
   const [newCities, setNewCities] = useState(new Set());
 
@@ -504,18 +550,20 @@ export default function App({ me: meFromAuth = null, meName = "", onSignOut = nu
   }, []);
 
   const addEvent = async (e) => {
-    const row = { ...e, id: uid(), createdBy: me, createdAt: Date.now() };
+    const row = newEventRow(e, me);
     setEvents((prev) => [{ ...row, rsvps: { [me]: "in" }, comments: [], todos: [], datePoll: [], placePoll: [], transport: [], hosting: [] }, ...prev]);
+    // On atterrit sur la fiche du plan qu'on vient de créer. Fermer le
+    // formulaire dépile son entrée d'historique : on attend que ce retour soit
+    // fait, sinon il emporterait la fiche avec lui.
+    afterOverlayBack(() => openEvent(row.id));
     setModal(null);
-    await persist(() => db.insertEvent(row, me, group.id));
-    // Le créateur est chaud par défaut : une ligne de plus, à part.
-    await persist(() => db.setRsvp(row.id, me, "in"));
-    // Règles 1 et 2 : big event pour tout le groupe, plan du quotidien pour
-    // ceux qui vivent dans la ville. La base tranche, on ne fait qu'annoncer.
-    // Volontairement sans await : une notification qui échoue ne doit pas
-    // remonter comme un échec de création.
-    notifyNewEvent(row.id, row.title, row.scale, row.city || "", fmtRange(row.date, row.endDate)).catch(() => {});
+    await persist(() => createEvent(row, me, group.id));
   };
+
+  const openNew = useCallback((scale) => {
+    setNewScale(scale);
+    setModal("event");
+  }, []);
 
   /**
    * Le formulaire renvoie l'event entier, on écrit tout d'un bloc. Seuls la
@@ -768,16 +816,8 @@ export default function App({ me: meFromAuth = null, meName = "", onSignOut = nu
 
   const filtered = useMemo(() => events.filter((e) => city === "all" || e.city === city), [events, city]);
 
-  // Tous les lieux déjà écrits par le groupe : ceux des events et ceux des
-  // sondages. Rien à demander à la base, tout est déjà chargé.
-  const places = useMemo(() => {
-    const all = new Set();
-    events.forEach((e) => {
-      if (e.place) all.add(e.place.trim());
-      (e.placePoll || []).forEach((o) => o.label && all.add(o.label.trim()));
-    });
-    return [...all].filter(Boolean).sort((a, b) => a.localeCompare(b, "fr"));
-  }, [events]);
+  // Rien à demander à la base pour les lieux déjà écrits : tout est chargé.
+  const places = useMemo(() => knownPlaces(events), [events]);
 
   const selectedEvent = events.find((e) => e.id === selected);
 
@@ -790,7 +830,7 @@ export default function App({ me: meFromAuth = null, meName = "", onSignOut = nu
       ) : (
         <>
           {/* Le header reste en place partout : liste comme fiche d'event. */}
-          <Header meName={meName} onSignOut={onSignOut} onHome={goHome} notifyCity={notifyCity} onSetCity={onSetCity} group={group} groups={groups} />
+          <Header onHome={goHome} group={group} groups={groups} />
           {/* Au-dessus des deux vues : c'est sur la fiche que se font presque
               toutes les écritures, un échec ne doit pas y passer inaperçu. */}
           {loadError && (
@@ -808,7 +848,7 @@ export default function App({ me: meFromAuth = null, meName = "", onSignOut = nu
                 {birthdaysToday(BIRTHDAYS).map((b) => (
                   <div className="bday" key={b.id}><Cake size={17} /> C&apos;est l&apos;anniv de <b>{nameOf(b.id)}</b> aujourd&apos;hui, {b.age} ans 🎉</div>
                 ))}
-                <Home events={events} filtered={filtered} me={me} group={group} onOpen={openEvent} onRsvp={actions.rsvp}
+                <Home view={view} events={events} filtered={filtered} me={me} group={group} onOpen={openEvent} onRsvp={actions.rsvp}
                   cityBar={cities.list.length > 0 && (
                     // Un groupe sans villes n'a pas de filtre : tout s'affiche.
                     <div className="cities">
@@ -821,15 +861,15 @@ export default function App({ me: meFromAuth = null, meName = "", onSignOut = nu
                     </div>
                   )} />
           </main>
-          <button className="fab" onClick={() => setModal("event")}>
-            <Plus size={22} strokeWidth={2.4} />
-            <span>Ajouter un event</span>
-          </button>
             </>
           )}
         </>
       )}
-      {modal === "event" && <EventForm defScale="daily" defCity={city !== "all" ? city : ""} onClose={closeModal} onSave={addEvent} places={places} savedPlaces={savedPlaces} />}
+      {/* Pas sur la fiche : on y entre et on en ressort, ce n'est pas un onglet. */}
+      {!selectedEvent && (
+        <BottomNav active={view === "cal" ? "agenda" : "events"} onAdd={openNew} dot={!loading && needsYou(events, me)} />
+      )}
+      {modal === "event" && <EventForm defScale={newScale} defCity={city !== "all" ? city : ""} onClose={closeModal} onSave={addEvent} places={places} savedPlaces={savedPlaces} />}
       {news && !modal && !loading && <WhatsNew onClose={closeNews} />}
       {modal === "edit" && selectedEvent && <EventForm initial={selectedEvent} onClose={closeModal} onSave={(e) => editEvent(selectedEvent.id, e)} places={places} savedPlaces={savedPlaces} />}
     </div>
@@ -839,16 +879,11 @@ export default function App({ me: meFromAuth = null, meName = "", onSignOut = nu
 
 
 // ---------- header + tabs ----------
-function Header({ meName, onSignOut, onHome, notifyCity, onSetCity, group, groups }) {
-  const [open, setOpen] = useState(false);
-  // La liste des groupes s'ouvre depuis le nom du groupe, à gauche ; le
-  // menu du compte reste à droite.
+function Header({ onHome, group, groups }) {
+  // La liste des groupes s'ouvre depuis le nom du groupe. Le compte, lui,
+  // vit dans l'onglet Moi de la barre du bas.
   const [switching, setSwitching] = useState(false);
-  const cities = useCities();
   const [stuck, setStuck] = useState(false);
-  // Optimiste : la puce se coche tout de suite, l'enregistrement suit.
-  const [city, setCity] = useState(notifyCity || "");
-  const pick = (c) => { const next = city === c ? "" : c; setCity(next); onSetCity?.(next); };
 
   // Le filet sous le header n'apparaît qu'une fois du contenu passé dessous.
   useEffect(() => {
@@ -856,6 +891,13 @@ function Header({ meName, onSignOut, onHome, notifyCity, onSetCity, group, group
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // Retoucher l'onglet ouvert remet l'écran à plat, menu compris.
+  useEffect(() => {
+    const close = () => setSwitching(false);
+    window.addEventListener(RETAP, close);
+    return () => window.removeEventListener(RETAP, close);
   }, []);
 
   return (
@@ -891,52 +933,6 @@ function Header({ meName, onSignOut, onHome, notifyCity, onSetCity, group, group
               <a className="hd-menu-link" href="/groupes/nouveau">
                 <Plus size={15} /> Créer un groupe
               </a>
-            </div>
-          </>
-        )}
-      </div>
-      <div className="hd-menu-wrap">
-        <button type="button" className="hd-me" aria-haspopup="menu" aria-expanded={open}
-          title={meName} onClick={() => setOpen((o) => !o)}>{meName.slice(0, 2).toUpperCase()}</button>
-        {open && (
-          <>
-            <div className="hd-backdrop" onClick={() => setOpen(false)} />
-            {/* Ce menu sert à sortir vite, pas à régler quoi que ce soit.
-                Villes, notifications, compte et invitations vivent sur
-                /reglages, le carnet d'adresses sur /lieux. */}
-            <div className="hd-menu" role="menu">
-              <div className="hd-menu-me">{meName}</div>
-
-              {/* Ma ville, pas mes villes de notification : celle-ci ouvre
-                  l'onglet quotidien au bon endroit. Les villes qui font
-                  sonner le téléphone se cochent dans les Réglages. */}
-              {cities.list.length > 0 && (
-                <>
-                  <div className="hd-menu-sec">Ma ville</div>
-                  <p className="hd-menu-hint">L&apos;onglet « Au quotidien » s&apos;ouvrira dessus.</p>
-                  <div className="hd-menu-cities">
-                    {cities.list.map((c) => (
-                      <button key={c} type="button" className={"catchip city" + (city === c ? " on" : "")}
-                        onClick={() => pick(c)}>{cities.emoji(c)} {c}</button>
-                    ))}
-                  </div>
-                </>
-              )}
-
-              <a className="hd-menu-link" href="/groupe">
-                <Users size={15} /> Le groupe
-              </a>
-              <a className="hd-menu-link" href="/lieux">
-                <House size={15} /> Nos lieux
-              </a>
-              <a className="hd-menu-link" href="/reglages">
-                <Settings2 size={15} /> Réglages
-              </a>
-              {onSignOut && (
-                <form action={onSignOut} className="hd-menu-out">
-                  <button type="submit">Se déconnecter</button>
-                </form>
-              )}
             </div>
           </>
         )}
@@ -1198,13 +1194,9 @@ function CopyBtn({ text, label }) {
 // ---------- quoi de neuf ----------
 // À chaque nouveau lot : réécrire la liste et augmenter NEWS_VERSION. La
 // fenêtre s'ouvre une fois par téléphone, pour qui avait déjà l'app.
-const NEWS_VERSION = 2;
+const NEWS_VERSION = 3;
 const NEWS = [
-  ["👋", "À toi de jouer", "en haut de l'accueil, les plans qui attendent ta réponse : ✓ ? ✕ sans ouvrir l'event"],
-  ["🗓️", "Liste ou calendrier", "les plans rangés par mois (touche un mois pour le replier), ou ton mois en couleurs"],
-  ["💬", "Un chat par event", "la bulle en bas de chaque event : réactions, réponses, et un point rouge quand ça parle"],
-  ["👥", "Plusieurs groupes", "crée le tien ou passe de l'un à l'autre en touchant le nom en haut à gauche"],
-  ["⏱️", "Compte à rebours", "J-2, Demain, Dans 20 min : enfin juste, même le soir"],
+  ["🧭", "Une barre en bas", "Events, Agenda, Lieux et Moi à portée de pouce, et le + au milieu pour lancer un plan"],
 ];
 
 function WhatsNew({ onClose }) {
@@ -1901,7 +1893,8 @@ const CSS = `
 h1,h2,h3{font-family:'Bricolage Grotesque',sans-serif;margin:0;letter-spacing:-.02em;}
 button{font-family:inherit;cursor:pointer;border:none;background:none;}
 a{text-decoration:none;color:inherit;}
-.wrap{padding:14px 18px calc(120px + env(safe-area-inset-bottom));}
+.wrap{padding:14px 18px 24px;}
+.qa-err{position:fixed;top:calc(10px + env(safe-area-inset-top));left:14px;right:14px;z-index:70;}
 .center{display:flex;justify-content:center;align-items:center;min-height:100vh;min-height:100dvh;}
 .spinner{width:34px;height:34px;border:3px solid var(--accent-soft);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;}
 @keyframes spin{to{transform:rotate(360deg);}}
@@ -1938,24 +1931,16 @@ a{text-decoration:none;color:inherit;}
 .hd-group-badge{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:10px;
   background:var(--bg);font-size:14px;font-weight:700;flex-shrink:0;}
 .hd-title{font-size:26px;font-weight:800;margin-top:9px;line-height:1.08;max-width:16ch;}
-.hd-me{flex-shrink:0;width:42px;height:42px;border-radius:14px;background:var(--ink);color:#fff;font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center;font-family:'Bricolage Grotesque';}
 .hd-menu-wrap{position:relative;flex-shrink:0;}
 .hd-backdrop{position:fixed;inset:0;z-index:40;}
 .hd-menu{position:absolute;top:calc(100% + 8px);right:0;z-index:41;width:min(290px,calc(100vw - 36px));
   background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;
   box-shadow:0 18px 40px -12px rgba(20,17,28,.28);animation:up .16s cubic-bezier(.2,.8,.2,1);}
-.hd-menu-me{font-family:'Bricolage Grotesque';font-weight:800;font-size:17px;margin-bottom:14px;}
 .hd-menu-sec{font-weight:700;font-size:13.5px;margin-bottom:3px;}
-.hd-menu-hint{color:var(--muted);font-size:12.5px;line-height:1.45;margin:0 0 10px;}
-.hd-menu-cities{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;}
 .hd-menu-link{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:14px;
   padding:12px;border-radius:12px;background:var(--accent);color:#fff;font-weight:700;font-size:14px;}
 .hd-menu-link:hover{filter:brightness(1.08);}
 .hd-menu-link + .hd-menu-link{margin-top:8px;}
-.hd-menu-out{margin-top:10px;}
-.hd-menu-out button{width:100%;padding:11px;border-radius:12px;background:var(--bg);
-  font-family:inherit;font-weight:600;font-size:14px;color:var(--muted);}
-.hd-menu-out button:hover{background:#EDEAE3;color:var(--ink);}
 
 .load-err{display:flex;align-items:center;gap:9px;margin:0 18px 10px;padding:11px 13px;border-radius:12px;
   background:#FDECEC;color:#B91C1C;font-size:13px;font-weight:600;line-height:1.4;}
@@ -2210,8 +2195,6 @@ a{text-decoration:none;color:inherit;}
 .soft{color:var(--muted);font-size:13px;}
 .promote{display:inline-flex;align-items:center;gap:5px;color:var(--accent);font-weight:600;font-size:13px;background:var(--accent-soft);padding:6px 11px;border-radius:10px;}
 
-.fab{position:fixed;bottom:calc(22px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;background:var(--accent);color:#fff;font-weight:700;font-size:15px;padding:14px 22px;border-radius:30px;box-shadow:0 10px 30px -6px var(--accent);z-index:20;font-family:'Bricolage Grotesque';white-space:nowrap;}
-.fab:active{transform:translateX(-50%) scale(.97);}
 
 .empty{text-align:center;padding:54px 30px;}
 .empty h3{font-size:20px;font-weight:700;margin-bottom:8px;}

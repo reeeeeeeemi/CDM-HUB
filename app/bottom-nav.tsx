@@ -1,0 +1,109 @@
+"use client";
+
+/**
+ * La barre du bas : Events, Agenda, le + au milieu, Lieux, Moi.
+ *
+ * Une route par onglet, pour que le retour du navigateur et les liens
+ * suivent. Absente de la fiche d'un event : on y entre et on en ressort, ce
+ * n'est pas une destination.
+ *
+ * Le + demande d'abord quel genre de plan, puis laisse la page ouvrir le
+ * formulaire par-dessus elle-même (`onAdd`) : on ne quitte pas l'onglet pour
+ * créer un event.
+ */
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { CalendarDays, List, MapPin, Plus, Sparkles, Sun, UserRound } from "lucide-react";
+
+import "./bottom-nav.css";
+
+export type Tab = "events" | "agenda" | "lieux" | "moi";
+export type Scale = "daily" | "big";
+
+const TABS: { key: Tab; label: string; href: string; Icon: typeof List }[] = [
+  { key: "events", label: "Events", href: "/", Icon: List },
+  { key: "agenda", label: "Agenda", href: "/agenda", Icon: CalendarDays },
+  { key: "lieux", label: "Lieux", href: "/lieux", Icon: MapPin },
+  { key: "moi", label: "Moi", href: "/moi", Icon: UserRound },
+];
+
+/** Émis quand on retouche l'onglet ouvert : la page remonte, les menus se ferment. */
+export const RETAP = "nav:retap";
+
+export default function BottomNav({ active, onAdd, dot = false }: {
+  /** Sur une sous-page (le groupe), l'onglet de son parent : Moi. */
+  active: Tab;
+  onAdd: (scale: Scale) => void;
+  /** Point rouge sur Events : quelque chose attend ta réponse, ou un chat a parlé. */
+  dot?: boolean;
+}) {
+  const [picking, setPicking] = useState(false);
+
+  useEffect(() => {
+    if (!picking) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPicking(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [picking]);
+
+  const pick = (scale: Scale) => {
+    setPicking(false);
+    onAdd(scale);
+  };
+
+  const tab = (t: (typeof TABS)[number]) => {
+    const on = active === t.key;
+    return (
+      <Link key={t.key} href={t.href} className={"bn-tab" + (on ? " on" : "")} aria-current={on ? "page" : undefined}
+        onClick={(e) => {
+          // Retoucher l'onglet ouvert remonte en haut, comme partout ailleurs.
+          if (!on || window.location.pathname !== t.href) return;
+          e.preventDefault();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          window.dispatchEvent(new Event(RETAP));
+        }}>
+        <span className="bn-ic">
+          <t.Icon size={22} strokeWidth={on ? 2.5 : 1.9} />
+          {t.key === "events" && dot && <span className="bn-dot" aria-label="Du nouveau" />}
+        </span>
+        <span>{t.label}</span>
+      </Link>
+    );
+  };
+
+  return (
+    <>
+      {/* Réserve la hauteur de la barre en fin de page : rien ne reste caché dessous. */}
+      <div className="bn-spacer" aria-hidden="true" />
+      <nav className="bn" aria-label="Navigation">
+        {TABS.slice(0, 2).map(tab)}
+        <div className="bn-mid">
+          <button type="button" className="bn-plus" aria-label="Ajouter un event" aria-haspopup="dialog"
+            onClick={() => setPicking(true)}>
+            <Plus size={28} strokeWidth={2.6} />
+          </button>
+        </div>
+        {TABS.slice(2).map(tab)}
+      </nav>
+
+      {picking && (
+        <>
+          <div className="bn-sheet-bg" onClick={() => setPicking(false)} />
+          <div className="bn-sheet" role="dialog" aria-label="Nouvel event">
+            <div className="bn-grip" />
+            <h3>Qu&apos;est-ce qu&apos;on prévoit ?</h3>
+            <button type="button" onClick={() => pick("daily")}>
+              <Sun size={22} />
+              <span><b>Au quotidien</b><small>Une soirée, un resto, un ciné</small></span>
+            </button>
+            <button type="button" onClick={() => pick("big")}>
+              <Sparkles size={22} />
+              <span><b>Big event</b><small>Un voyage, un week-end, un festival</small></span>
+            </button>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
