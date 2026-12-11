@@ -12,10 +12,11 @@
  * créer un event.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { CalendarDays, List, MapPin, Plus, Sparkles, Sun, UserRound } from "lucide-react";
 
+import { afterOverlayBack, useCloseOnBack } from "./close-on-back";
 import "./bottom-nav.css";
 
 export type Tab = "events" | "agenda" | "lieux" | "moi";
@@ -39,6 +40,10 @@ export default function BottomNav({ active, onAdd, dot = false }: {
   dot?: boolean;
 }) {
   const [picking, setPicking] = useState(false);
+  const stopPicking = useCallback(() => setPicking(false), []);
+  // Le retour du navigateur (le geste de bord, le bouton d'Android) ferme le
+  // panneau au lieu de quitter la page.
+  useCloseOnBack(picking, stopPicking);
 
   useEffect(() => {
     if (!picking) return;
@@ -47,9 +52,11 @@ export default function BottomNav({ active, onAdd, dot = false }: {
     return () => window.removeEventListener("keydown", onKey);
   }, [picking]);
 
+  // Le formulaire empile sa propre entrée d'historique : on attend que celle
+  // du panneau soit dépilée, sinon ce retour-là refermerait le formulaire.
   const pick = (scale: Scale) => {
+    afterOverlayBack(() => onAdd(scale));
     setPicking(false);
-    onAdd(scale);
   };
 
   const tab = (t: (typeof TABS)[number]) => {

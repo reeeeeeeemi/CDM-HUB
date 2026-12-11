@@ -329,20 +329,21 @@ const newEventRow = (e, me) => ({ ...e, id: uid(), createdBy: me, createdAt: Dat
 
 /**
  * Écrit un nouvel event, son créateur chaud par défaut, et l'annonce.
- * Renvoie la première erreur de la base, s'il y en a une.
+ * Renvoie la première erreur de la base, s'il y en a une, et si l'event
+ * lui-même existe : le refaire en créerait un second.
  */
 async function createEvent(row, me, groupId) {
   const made = await db.insertEvent(row, me, groupId);
-  if (made?.error) return made;
+  if (made?.error) return { error: made.error, created: false };
   // Le créateur est chaud par défaut : une ligne de plus, à part.
   const rsvp = await db.setRsvp(row.id, me, "in");
-  if (rsvp?.error) return rsvp;
+  if (rsvp?.error) return { error: rsvp.error, created: true };
   // Règles 1 et 2 : big event pour tout le groupe, plan du quotidien pour
   // ceux qui vivent dans la ville. La base tranche, on ne fait qu'annoncer.
   // Volontairement sans await : une notification qui échoue ne doit pas
   // remonter comme un échec de création.
   notifyNewEvent(row.id, row.title, row.scale, row.city || "", fmtRange(row.date, row.endDate)).catch(() => {});
-  return {};
+  return { created: true };
 }
 
 /**
@@ -355,15 +356,23 @@ export function QuickAdd({ me, group, scale, onClose }) {
   const router = useRouter();
   const [hub, setHub] = useState(() => db.cachedHub(group.id));
   const [err, setErr] = useState("");
+  // Le formulaire reste ouvert pendant l'écriture : un second appui sur
+  // « Créer » ne doit pas faire un second event.
+  const saving = useRef(false);
   useEffect(() => {
     db.loadHub(group.id).then(setHub).catch(() => {});
   }, [group.id]);
   const places = useMemo(() => knownPlaces(hub?.events || []), [hub]);
 
   const save = async (e) => {
+    if (saving.current) return;
+    saving.current = true;
+    setErr("");
     const row = newEventRow(e, me);
-    const { error } = await createEvent(row, me, group.id);
-    if (error) { setErr(error.message || "La création a échoué."); return; }
+    const { error, created } = await createEvent(row, me, group.id);
+    // L'event existe mais sans ta réponse : on l'ouvre quand même, tu
+    // pourras dire « chaud » sur sa fiche.
+    if (error && !created) { saving.current = false; setErr(error.message || "La création a échoué."); return; }
     afterOverlayBack(() => router.push(`/event/${row.id}`));
     onClose();
   };
