@@ -1,0 +1,85 @@
+# Vérifie chaque PR et chaque push sur main avant que Vercel ne déploie.
+#
+# Deux jobs indépendants :
+#   app      lint, types, build et failles connues des dépendances
+#   database rejoue supabase/install.sql sur une base Supabase jetable,
+#            puis supabase/tests/isolation.sql (étanchéité entre groupes)
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Un nouveau push sur une PR annule la vérification devenue obsolète.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Lint, types, build, audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Factices : le build en a besoin (lib/supabase/env.ts les exige),
+      # mais aucune page n'appelle Supabase pendant la compilation.
+      NEXT_PUBLIC_SUPABASE_URL: https://ci.invalid
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Types
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build
+
+      # Bloque sur une faille haute ou critique dans ce qui part en prod.
+      - name: Failles connues des dépendances
+        run: npm audit --omit=dev --audit-level=high
+
+  database:
+    name: Étanchéité entre groupes (SQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      # Une base Supabase locale, vide, dans un dossier à part : le CLI
+      # n'y voit pas supabase/migrations, et le schéma vient d'install.sql,
+      # exactement comme on l'installe à la main.
+      - name: Démarrer une base Supabase jetable
+        run: |
+          mkdir -p "$RUNNER_TEMP/sb"
+          cd "$RUNNER_TEMP/sb"
+          supabase init --force
+          supabase db start
+
+      - name: Installer le schéma
+        run: psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f supabase/install.sql
+        env:
+          DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+
+      - name: Tests d'isolation
+        run: psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/isolation.sql
+        env:
+          DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
