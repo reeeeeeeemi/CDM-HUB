@@ -63,6 +63,12 @@ insert into public.places (id, group_id, owner_id, name, door_code, is_home) val
   ('aaaaaaaa-0000-0000-0000-0000000000f2', 'aaaaaaaa-0000-0000-0000-00000000000a', 'aaaaaaaa-0000-0000-0000-0000000000a1', 'Chez A-un', '1234', true),
   ('aaaaaaaa-0000-0000-0000-0000000000f3', 'aaaaaaaa-0000-0000-0000-00000000000b', 'aaaaaaaa-0000-0000-0000-0000000000b2', 'Chez B-deux', '9999', true);
 
+-- A-un héberge une personne, et A-deux a pris la place.
+insert into public.event_hosting (event_id, user_id, seeking, spots) values
+  ('aaaaaaaa-0000-0000-0000-0000000000e1', 'aaaaaaaa-0000-0000-0000-0000000000a1', false, 1);
+insert into public.event_seats (kind, event_id, host_id, guest_id) values
+  ('hosting', 'aaaaaaaa-0000-0000-0000-0000000000e1', 'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-0000-0000-0000-0000000000a2');
+
 insert into public.invites (id, group_id, created_by) values
   ('aaaaaaaa-0000-0000-0000-0000000000c1', 'aaaaaaaa-0000-0000-0000-00000000000a', 'aaaaaaaa-0000-0000-0000-0000000000a1');
 
@@ -85,6 +91,7 @@ begin
   if exists (select 1 from public.profiles where id = 'aaaaaaaa-0000-0000-0000-0000000000a1') then raise exception 'FUITE : fiche de A-un'; end if;
   if exists (select 1 from public.places where group_id = 'aaaaaaaa-0000-0000-0000-00000000000a') then raise exception 'FUITE : lieux de A (dont le code de porte)'; end if;
   if exists (select 1 from public.invites) then raise exception 'FUITE : invitation de A'; end if;
+  if exists (select 1 from public.event_seats) then raise exception 'FUITE : inscriptions de A'; end if;
   if exists (select 1 from public.group_places('aaaaaaaa-0000-0000-0000-00000000000a')) then raise exception 'FUITE : group_places(A)'; end if;
   if exists (select 1 from public.push_targets_for_event('aaaaaaaa-0000-0000-0000-0000000000e1')) then raise exception 'FUITE : abonnés de A'; end if;
   if exists (select 1 from public.push_targets_for_attendees('aaaaaaaa-0000-0000-0000-0000000000e1')) then raise exception 'FUITE : chauds de A'; end if;
@@ -169,6 +176,22 @@ begin
     raise exception 'FUITE : B-un relance un event de A';
   exception when others then
     if sqlerrm like 'FUITE%' then raise; end if;
+  end;
+  begin
+    perform * from public.seat_join('hosting', 'aaaaaaaa-0000-0000-0000-0000000000e1', 'aaaaaaaa-0000-0000-0000-0000000000a1');
+    raise exception 'FUITE : B-un réserve chez A-un';
+  exception when others then
+    if sqlerrm like 'FUITE%' then raise; end if;
+  end;
+  -- Retirer A-deux de chez A-un : vérifié plus bas, depuis A.
+  begin
+    perform * from public.seat_kick('hosting', 'aaaaaaaa-0000-0000-0000-0000000000e1', 'aaaaaaaa-0000-0000-0000-0000000000a2');
+  exception when others then null;
+  end;
+  begin
+    insert into public.event_seats (kind, event_id, host_id, guest_id) values ('hosting', 'aaaaaaaa-0000-0000-0000-0000000000e1', 'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-0000-0000-0000-0000000000b1');
+    raise exception 'FUITE : B-un s''inscrit chez A-un à la main';
+  exception when insufficient_privilege then null;
   end;
 end $$;
 
@@ -374,6 +397,80 @@ begin
   if exists (select 1 from public.places where name = 'Chez B-deux') then raise exception 'FUITE : chez-soi masqué visible de A-deux'; end if;
   if not exists (select 1 from public.profiles where id = 'aaaaaaaa-0000-0000-0000-0000000000b2') then raise exception 'A-deux ne voit pas la fiche du nouveau'; end if;
   if exists (select 1 from public.profiles where id = 'aaaaaaaa-0000-0000-0000-0000000000b1') then raise exception 'FUITE : A-deux voit B-un, qui n''est pas de A'; end if;
+end $$;
+
+reset role;
+
+
+-- ------------------------------------------------------------
+--  Le shotgun, vu de l'intérieur du groupe A
+-- ------------------------------------------------------------
+
+-- B-un n'a rien pu retirer chez A-un.
+do $$
+begin
+  if not exists (select 1 from public.event_seats where guest_id = 'aaaaaaaa-0000-0000-0000-0000000000a2') then
+    raise exception 'FUITE : B-un a retiré A-deux de chez A-un';
+  end if;
+end $$;
+
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"aaaaaaaa-0000-0000-0000-0000000000a2","role":"authenticated"}', true);
+
+do $$
+begin
+  if not exists (select 1 from public.event_seats where guest_id = 'aaaaaaaa-0000-0000-0000-0000000000a2') then
+    raise exception 'A-deux ne voit pas sa propre place';
+  end if;
+  -- La seule place est la sienne : pas de +1.
+  begin
+    perform * from public.seat_plus_one('hosting', 'aaaaaaaa-0000-0000-0000-0000000000e1', true);
+    raise exception 'shotgun : +1 accepté sans place libre';
+  exception when raise_exception then
+    if sqlerrm not like 'Plus de place%' then raise; end if;
+  end;
+  -- Ni écrire sa place à la main.
+  update public.event_seats set plus_one = true where guest_id = 'aaaaaaaa-0000-0000-0000-0000000000a2';
+  if exists (select 1 from public.event_seats where guest_id = 'aaaaaaaa-0000-0000-0000-0000000000a2' and plus_one) then
+    raise exception 'shotgun : +1 écrit à la main';
+  end if;
+end $$;
+
+select set_config('request.jwt.claims', '{"sub":"aaaaaaaa-0000-0000-0000-0000000000a1","role":"authenticated"}', true);
+
+do $$
+begin
+  -- L'hôte ne descend pas sous les places prises.
+  begin
+    update public.event_hosting set spots = 0 where event_id = 'aaaaaaaa-0000-0000-0000-0000000000e1' and user_id = 'aaaaaaaa-0000-0000-0000-0000000000a1';
+    raise exception 'shotgun : places baissées sous les inscrits';
+  exception when raise_exception then
+    if sqlerrm not like '%déjà prises%' then raise; end if;
+  end;
+  -- Une place de plus, puis A-deux ajoute son +1 : ça rentre.
+  update public.event_hosting set spots = 2 where event_id = 'aaaaaaaa-0000-0000-0000-0000000000e1' and user_id = 'aaaaaaaa-0000-0000-0000-0000000000a1';
+end $$;
+
+select set_config('request.jwt.claims', '{"sub":"aaaaaaaa-0000-0000-0000-0000000000a2","role":"authenticated"}', true);
+
+do $$
+begin
+  perform * from public.seat_plus_one('hosting', 'aaaaaaaa-0000-0000-0000-0000000000e1', true);
+  if not exists (select 1 from public.event_seats where guest_id = 'aaaaaaaa-0000-0000-0000-0000000000a2' and plus_one) then
+    raise exception 'shotgun : +1 refusé alors qu''il reste une place';
+  end if;
+end $$;
+
+select set_config('request.jwt.claims', '{"sub":"aaaaaaaa-0000-0000-0000-0000000000a1","role":"authenticated"}', true);
+
+do $$
+begin
+  -- L'hôte retire son offre : A-deux est libéré.
+  perform * from public.seat_release_all('hosting', 'aaaaaaaa-0000-0000-0000-0000000000e1');
+  delete from public.event_hosting where event_id = 'aaaaaaaa-0000-0000-0000-0000000000e1' and user_id = 'aaaaaaaa-0000-0000-0000-0000000000a1';
+  if exists (select 1 from public.event_seats where event_id = 'aaaaaaaa-0000-0000-0000-0000000000e1') then
+    raise exception 'shotgun : inscrits restés après le retrait de l''offre';
+  end if;
 end $$;
 
 reset role;

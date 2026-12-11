@@ -39,7 +39,7 @@ export default async function Page() {
 
   const { data: profile } = await supabase
     .from("profiles")
-    .select("notify_cities, notify_joined, notify_nudge, notify_birthday, notify_digest, notify_chat, birthday")
+    .select("notify_cities, notify_joined, notify_nudge, notify_birthday, notify_digest, notify_chat, notify_seats, birthday")
     .eq("id", viewer.id)
     .single();
 
@@ -60,6 +60,7 @@ export default async function Page() {
         birthday: profile?.notify_birthday ?? true,
         digest: profile?.notify_digest ?? true,
         chat: profile?.notify_chat ?? true,
+        seats: profile?.notify_seats ?? true,
       }}
       onSetCities={setNotifyCities}
       onSetPrefs={setNotifyPrefs}

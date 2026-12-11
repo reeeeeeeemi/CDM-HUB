@@ -38,6 +38,7 @@ export async function setNotifyPrefs(prefs: {
   birthday?: boolean;
   digest?: boolean;
   chat?: boolean;
+  seats?: boolean;
 }) {
   const supabase = await createClient();
 
@@ -56,6 +57,7 @@ export async function setNotifyPrefs(prefs: {
   if (prefs.birthday !== undefined) patch.notify_birthday = prefs.birthday;
   if (prefs.digest !== undefined) patch.notify_digest = prefs.digest;
   if (prefs.chat !== undefined) patch.notify_chat = prefs.chat;
+  if (prefs.seats !== undefined) patch.notify_seats = prefs.seats;
   if (Object.keys(patch).length === 0) return {};
 
   const { error } = await supabase.from("profiles").update(patch).eq("id", user.id);

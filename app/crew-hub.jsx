@@ -7,6 +7,7 @@ import {
   ExternalLink, ListTodo, CheckCircle2, Circle, CalendarClock, Lock,
   Car, Plane, TrainFront, UserPlus, Navigation, AlertTriangle, CalendarPlus,
   House, Map as MapIcon, MapPinned, ShoppingCart, BedDouble, Share2, Pencil, BellRing, KeyRound, Building, Cake, Wifi, Copy,
+  Hourglass,
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ *
@@ -26,6 +27,7 @@ import { categoryOf, groupCategories, CATEGORIES } from "@/lib/catalog";
 import { cityEmoji as cityEmojiIn, groupBadge } from "@/lib/group";
 import { rememberGroup, openGroup } from "@/lib/actions/group";
 import { notifyNewEvent, notifyEventActivity, notifyAttendees, nudgeEvent, notifyChat } from "@/lib/actions/push";
+import { seatJoin, seatLeave, seatPlusOne, seatKick, seatReleaseAll, seatSync } from "@/lib/actions/seats";
 import Chat, { CHAT_CSS } from "./chat";
 import Home, { needsYou } from "./home";
 import BottomNav, { RETAP } from "./bottom-nav";
@@ -211,6 +213,26 @@ const LINK_KINDS = {
   other:     { label: "Lien",      icon: Link2,         color: "#B4451F" },
 };
 const modOn = (ev, key) => (ev.modules || (ev.scale === "big" ? MODULES_BIG : MODULES_DAILY))[key] !== false;
+
+// ---------- le shotgun : places chez un hôte, sièges dans une voiture ----------
+// Les mêmes règles pour les deux, seuls les mots changent.
+const SEAT = {
+  hosting: {
+    color: "#0F766E", reserve: "Réserver ma place", hint: "Dès qu'une place se libère",
+    change: (n) => `Changer pour chez ${n}`,
+  },
+  car: {
+    color: "#0F766E", reserve: "Réserver mon siège", hint: "Dès qu'un siège se libère",
+    change: (n) => `Changer pour la voiture de ${n}`,
+  },
+};
+/** Cette personne propose-t-elle des places (hôte, ou conducteur) ? */
+const offersSeats = (ev, kind, who) => kind === "hosting"
+  ? (ev?.hosting || []).some((h) => h.by === who && !h.seeking)
+  : (ev?.transport || []).some((t) => t.by === who && t.mode === "voiture");
+/** Les places prises chez un hôte : chaque inscrit, plus son +1. */
+const seatsUsed = (ev, kind, host) =>
+  (ev.seats?.[kind] || []).filter((x) => x.host === host && !x.waiting).reduce((n, x) => n + 1 + (x.plusOne ? 1 : 0), 0);
 
 // ---------- export agenda (.ics + Google) ----------
 function toICSDate(date, time, allDay) {
@@ -559,9 +581,22 @@ export default function App({ me: meFromAuth = null, meName = "", notifyCity = "
     setEvents((prev) => prev.map((e) => (e.id === id ? updater(e) : e)));
   }, []);
 
+  // Les actions asynchrones du shotgun ont besoin de l'état au moment où
+  // elles partent (qui héberge, qui est inscrit), pas de celui du rendu.
+  const eventsRef = useRef(events);
+  useEffect(() => { eventsRef.current = events; }, [events]);
+
+  /** Relit offres et inscriptions d'un event : la base a le dernier mot. */
+  const refreshSeats = useCallback(async (id) => {
+    try {
+      const fresh = await db.loadSeats(id);
+      updateEvent(id, (e) => ({ ...e, ...fresh }));
+    } catch (e) { console.error(e); }
+  }, [updateEvent]);
+
   const addEvent = async (e) => {
     const row = newEventRow(e, me);
-    setEvents((prev) => [{ ...row, rsvps: { [me]: "in" }, comments: [], todos: [], datePoll: [], placePoll: [], transport: [], hosting: [] }, ...prev]);
+    setEvents((prev) => [{ ...row, rsvps: { [me]: "in" }, comments: [], todos: [], datePoll: [], placePoll: [], transport: [], hosting: [], seats: { hosting: [], car: [] } }, ...prev]);
     // On atterrit sur la fiche du plan qu'on vient de créer. Fermer le
     // formulaire dépile son entrée d'historique : on attend que ce retour soit
     // fait, sinon il emporterait la fiche avec lui.
@@ -627,7 +662,17 @@ export default function App({ me: meFromAuth = null, meName = "", notifyCity = "
         else next[me] = s;
         return { ...e, rsvps: next };
       });
-      persist(() => db.setRsvp(id, me, status));
+      // Ne plus venir libère sa place chez un hôte ou dans une voiture. La
+      // base le ferait seule, mais sans prévenir l'hôte : on passe d'abord
+      // par la porte qui prévient.
+      const cur = eventsRef.current.find((e) => e.id === id);
+      const leaving = cur && cur.rsvps?.[me] !== s && s !== "in"
+        ? ["hosting", "car"].filter((k) => (cur.seats?.[k] || []).some((x) => x.guest === me))
+        : [];
+      persist(async () => {
+        for (const k of leaving) await seatLeave(k, id, cur.title).catch(() => {});
+        return db.setRsvp(id, me, status);
+      }).then(() => { if (leaving.length) refreshSeats(id); });
       // Règle 3, versant réponses. Seul « chaud » prévient l'auteur : un
       // « peut-être » ou un désistement ne vaut pas de faire vibrer un
       // téléphone, et la base écarte déjà le cas de son propre event.
@@ -761,13 +806,23 @@ export default function App({ me: meFromAuth = null, meName = "", notifyCity = "
       }
     },
 
-    setTransport: (id, entry) => {
+    // Ne plus conduire libère ses passagers : on les prévient d'abord,
+    // puis on change le trajet. Ajouter des places fait avancer la file.
+    setTransport: async (id, entry) => {
+      const ev = eventsRef.current.find((e) => e.id === id);
+      const was = offersSeats(ev, "car", me), will = entry.mode === "voiture";
+      if (was && !will) await seatReleaseAll("car", id, ev?.title || "").catch(() => {});
       updateEvent(id, (e) => ({ ...e, transport: [...(e.transport || []).filter((t) => t.by !== me), { id: me, by: me, ...entry }] }));
-      persist(() => db.setTransport(id, me, entry));
+      await persist(() => db.setTransport(id, me, entry));
+      if (will) await seatSync("car", id, ev?.title || "").catch(() => {});
+      refreshSeats(id);
     },
-    delTransport: (id) => {
+    delTransport: async (id) => {
+      const ev = eventsRef.current.find((e) => e.id === id);
+      if (offersSeats(ev, "car", me)) await seatReleaseAll("car", id, ev?.title || "").catch(() => {});
       updateEvent(id, (e) => ({ ...e, transport: (e.transport || []).filter((t) => t.by !== me) }));
-      persist(() => db.delTransport(id, me));
+      await persist(() => db.delTransport(id, me));
+      refreshSeats(id);
     },
 
     addPlace: (id, label, url, placeId = "") => {
@@ -806,15 +861,40 @@ export default function App({ me: meFromAuth = null, meName = "", notifyCity = "
       }
     },
 
-    setHosting: (id, entry) => {
+    setHosting: async (id, entry) => {
+      const ev = eventsRef.current.find((e) => e.id === id);
+      const was = offersSeats(ev, "hosting", me), will = !entry.seeking;
+      if (was && !will) await seatReleaseAll("hosting", id, ev?.title || "").catch(() => {});
       updateEvent(id, (e) => ({ ...e, hosting: [...(e.hosting || []).filter((h) => h.by !== me), { id: me, by: me, ...entry }] }));
-      persist(() => db.setHosting(id, me, entry));
+      await persist(() => db.setHosting(id, me, entry));
+      if (will) await seatSync("hosting", id, ev?.title || "").catch(() => {});
+      refreshSeats(id);
     },
-    delHosting: (id) => {
+    delHosting: async (id) => {
+      const ev = eventsRef.current.find((e) => e.id === id);
+      if (offersSeats(ev, "hosting", me)) await seatReleaseAll("hosting", id, ev?.title || "").catch(() => {});
       updateEvent(id, (e) => ({ ...e, hosting: (e.hosting || []).filter((h) => h.by !== me) }));
-      persist(() => db.delHosting(id, me));
+      await persist(() => db.delHosting(id, me));
+      refreshSeats(id);
     },
-  }), [me, meName, updateEvent, persist, delEvent]);
+
+    // ---------- le shotgun ----------
+    // La base tranche (place libre, file, refus) : on appelle, puis on
+    // relit. Un refus revient au bloc, qui l'affiche.
+    refreshSeats,
+    seat: async (id, op, kind, arg) => {
+      const title = eventsRef.current.find((e) => e.id === id)?.title || "";
+      const call = {
+        join:    () => seatJoin(kind, id, arg, title),
+        leave:   () => seatLeave(kind, id, title),
+        plusOne: () => seatPlusOne(kind, id, arg, title),
+        kick:    () => seatKick(kind, id, arg, title),
+      }[op];
+      const r = await call().catch((e) => ({ error: e?.message || "Action impossible, réessaie." }));
+      await refreshSeats(id);
+      return r;
+    },
+  }), [me, meName, updateEvent, persist, delEvent, refreshSeats]);
 
   // Le titre du header ramène à la liste, quel que soit l'endroit où on est.
   const goHome = () => closeEvent();
@@ -954,6 +1034,14 @@ function Header({ onHome, group, groups }) {
 // ---------- event detail ----------
 function EventDetail({ ev, me, members, actions, onBack, onEdit, places, savedPlaces, openChat = false, openPoll = undefined }) {
   const [confirmDel, setConfirmDel] = useState(false);
+  // Le décompte des places bouge en direct pendant un shotgun. Seulement
+  // si l'event a l'hébergement ou le transport.
+  const seatsLive = modOn(ev, "hosting") || modOn(ev, "transport");
+  const { refreshSeats } = actions;
+  useEffect(() => {
+    if (!seatsLive) return;
+    return db.subscribeSeats(ev.id, () => refreshSeats(ev.id));
+  }, [ev.id, seatsLive, refreshSeats]);
   const cities = useCities();
   const [shared, setShared] = useState(false);
   // L'agenda ne se déplie qu'à la demande : les deux destinations
@@ -1292,10 +1380,18 @@ function Transport({ ev, me, actions }) {
   const [at, setAt] = useState(mine?.at || "");
   // Le jour de l'event par défaut : c'est le plus souvent celui du trajet.
   const [atDate, setAtDate] = useState(mine?.atDate || ev.date || "");
-  const seatsOffered = list.filter((t) => t.mode === "voiture").reduce((s, t) => s + (Number(t.seats) || 0), 0);
-  const seekers = list.filter((t) => t.mode === "covoit").length;
   const timeKind = TRANSPORT[mode]?.time;
+  const [err, setErr] = useState("");
+  // Mes passagers : je ne descends pas en dessous, et ne plus conduire les
+  // libère — on demande avant.
+  const taken = seatsUsed(ev, "car", me);
+  const booked = (ev.seats?.car || []).filter((x) => x.host === me).length;
+  const releaseOk = () => !booked || !offersSeats(ev, "car", me) ||
+    window.confirm(`${booked} personne${booked > 1 ? "s sont inscrites" : " est inscrite"} dans ta voiture : ${booked > 1 ? "elles seront libérées et prévenues" : "elle sera libérée et prévenue"}. Continuer ?`);
   const save = () => {
+    if (mode === "voiture" && (Number(seats) || 0) < taken) { setErr(`${taken} sièges sont déjà pris : retire quelqu'un d'abord.`); return; }
+    if (mode !== "voiture" && !releaseOk()) return;
+    setErr("");
     actions.setTransport(ev.id, {
       mode,
       seats: mode === "voiture" ? (Number(seats) || 0) : 0,
@@ -1307,22 +1403,16 @@ function Transport({ ev, me, actions }) {
   return (
     <section className="block">
       <div className="block-head"><Car size={17} /> Qui y va comment ?</div>
-      {(seatsOffered > 0 || seekers > 0) && (
-        <div className="tp-summary">
-          {seatsOffered > 0 && <span>🚗 {seatsOffered} place{seatsOffered > 1 ? "s" : ""} offerte{seatsOffered > 1 ? "s" : ""}</span>}
-          {seekers > 0 && <span>🙋 {seekers} cherche{seekers > 1 ? "nt" : ""} une place</span>}
-        </div>
-      )}
       {list.length === 0 && !editing && <p className="block-hint">Dis comment tu comptes t&apos;y rendre — pratique pour s&apos;organiser en covoiturage.</p>}
       {list.map((t) => {
         const m = TRANSPORT[t.mode] || TRANSPORT.autre; const Icon = m.icon;
         return (
           <div className="tprow" key={t.id}>
             <span className="tp-ic" style={{ background: m.color }}><Icon size={16} /></span>
-            <div className="tp-info">
+            <div className="tp-info st-info">
               <b>{nameOf(t.by)}</b> · {m.label}
-              {t.mode === "voiture" && t.seats > 0 && <span className="soft"> ({t.seats} place{t.seats > 1 ? "s" : ""})</span>}
               {(t.at || t.atDate) && m.time && <span className="tp-at">{tripWhen(TIME_SHORT[m.time], t.atDate, t.at)}</span>}
+              {t.mode === "voiture" && <SeatOffer ev={ev} me={me} kind="car" host={t.by} spots={Number(t.seats) || 0} actions={actions} />}
             </div>
           </div>
         );
@@ -1336,7 +1426,7 @@ function Transport({ ev, me, actions }) {
                 onClick={() => setMode(k)}>{v.label}</button>
             ))}
           </div>
-          {mode === "voiture" && <input className="tp-seats" type="number" min="0" value={seats} placeholder="Places dispo" onChange={(e) => setSeats(e.target.value)} />}
+          {mode === "voiture" && <input className="tp-seats" type="number" min={taken} value={seats} placeholder="Places dispo" onChange={(e) => setSeats(e.target.value)} />}
           {timeKind && (
             <div className="tp-time">
               <span>{TIME_LABEL[timeKind]} <em>(optionnel)</em></span>
@@ -1346,12 +1436,13 @@ function Transport({ ev, me, actions }) {
               </div>
             </div>
           )}
-          <div className="tp-actions"><button className="btn-primary sm" onClick={save}>Enregistrer</button><button className="ghost-btn" onClick={() => setEditing(false)}>Annuler</button></div>
+          {err && <p className="st-err" role="alert">{err}</p>}
+          <div className="tp-actions"><button className="btn-primary sm" onClick={save}>Enregistrer</button><button className="ghost-btn" onClick={() => { setEditing(false); setErr(""); }}>Annuler</button></div>
         </div>
       ) : (
         <div className="tp-cta">
           <button className="btn-soft" onClick={() => setEditing(true)}>{mine ? "Modifier mon trajet" : "Ajouter comment j'y vais"}</button>
-          {mine && <button className="ghost-btn danger" onClick={() => actions.delTransport(ev.id)}>Retirer</button>}
+          {mine && <button className="ghost-btn danger" onClick={() => releaseOk() && actions.delTransport(ev.id)}>Retirer</button>}
         </div>
       )}
     </section>
@@ -1457,6 +1548,88 @@ function PlacePoll({ ev, me, isCreator, actions, places, savedPlaces, focus = fa
   );
 }
 
+// ---------- le shotgun ----------
+/**
+ * Ce qui pend sous un hôte ou un conducteur : le décompte, les inscrits,
+ * la file d'attente, et le bouton pour réserver. Mon nom est toujours le
+ * dernier des inscrits, avec mon +1 à cocher et une croix pour me libérer.
+ * L'hôte, lui, a une croix sur chacun.
+ */
+function SeatOffer({ ev, me, kind, host, spots, actions }) {
+  const S = SEAT[kind];
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const all = ev.seats?.[kind] || [];
+  const mine = all.find((x) => x.guest === me);
+  const guests = all.filter((x) => x.host === host && !x.waiting);
+  const queue = all.filter((x) => x.host === host && x.waiting);
+  const used = seatsUsed(ev, kind, host);
+  const free = spots - used;
+  const isHost = host === me;
+  const here = mine?.host === host;
+  const coming = ev.rsvps?.[me] === "in";
+  const ordered = [...guests.filter((g) => g.guest !== me), ...guests.filter((g) => g.guest === me)];
+
+  const act = async (op, arg) => {
+    if (busy) return;
+    setBusy(true); setErr("");
+    const r = await actions.seat(ev.id, op, kind, arg);
+    setBusy(false);
+    if (r?.error) setErr(r.error);
+  };
+
+  const label = (g) => `${nameOf(g.guest)}${g.plusOne ? " +1" : ""}`;
+  const kick = (g) => isHost && (
+    <button className="st-x" onClick={() => act("kick", g.guest)} aria-label={`Retirer ${nameOf(g.guest)}`} title="Retirer"><X size={12} /></button>
+  );
+  const myTag = (g, wait) => (
+    <span key={g.guest} className={"st-tag mine" + (wait ? " wait" : "")}>
+      {nameOf(me)}
+      <button className={"st-plus" + (g.plusOne ? " on" : "")} disabled={busy} onClick={() => act("plusOne", !g.plusOne)}
+        aria-pressed={g.plusOne} title={g.plusOne ? "Retirer ton +1" : "Ajouter un +1"}>+1</button>
+      <button className="st-x" disabled={busy} onClick={() => act("leave")} title={wait ? "Quitter la file" : "Me libérer"}
+        aria-label={wait ? "Quitter la file" : "Me libérer"}><X size={12} /></button>
+    </span>
+  );
+
+  return (
+    <>
+      <div className="st-head">
+        <span className="st-dots" aria-hidden="true">
+          {Array.from({ length: Math.max(spots, used) }).map((_, i) => <i key={i} className={i < used ? "on" : ""} />)}
+        </span>
+        <span className={"st-count" + (free <= 0 ? " full" : "")}>{used}/{spots}</span>
+      </div>
+      {ordered.length > 0 && (
+        <div className="st-tags">
+          {ordered.map((g) => g.guest === me ? myTag(g, false) : <span key={g.guest} className="st-tag">{label(g)}{kick(g)}</span>)}
+        </div>
+      )}
+      {queue.length > 0 && (
+        <div className="st-queue">
+          <div className="st-queue-head"><Hourglass size={13} /> File d&apos;attente · {queue.length} personne{queue.length > 1 ? "s" : ""}</div>
+          {queue.map((g, i) => (
+            <div key={g.guest} className="st-queue-row">
+              <b>{i + 1}</b> {g.guest === me ? myTag(g, true) : <>{label(g)}{kick(g)}</>}
+            </div>
+          ))}
+          <div className="st-queue-hint">{S.hint}, le premier de la file qui rentre est inscrit automatiquement et prévenu.</div>
+        </div>
+      )}
+      {!isHost && !here && (
+        coming ? (
+          <button className={"st-act" + (free > 0 ? "" : " wait")} disabled={busy} onClick={() => act("join", host)}>
+            {free > 0
+              ? <><Plus size={14} /> {mine ? S.change(nameOf(host)) : S.reserve}</>
+              : <><Hourglass size={14} /> Rejoindre la file d&apos;attente (tu serais {queue.length + 1}ᵉ)</>}
+          </button>
+        ) : <p className="st-soft">Réponds « je viens » pour réserver.</p>
+      )}
+      {err && <p className="st-err" role="alert">{err}</p>}
+    </>
+  );
+}
+
 // ---------- hébergement ----------
 function Hosting({ ev, me, actions }) {
   const list = ev.hosting || [];
@@ -1464,30 +1637,33 @@ function Hosting({ ev, me, actions }) {
   const [editing, setEditing] = useState(false);
   const [seeking, setSeeking] = useState(mine?.seeking ?? false);
   const [spots, setSpots] = useState(mine?.spots ? String(mine.spots) : "");
-  const offered = list.filter((h) => !h.seeking).reduce((n, h) => n + (Number(h.spots) || 0), 0);
-  const seekers = list.filter((h) => h.seeking).length;
+  const [err, setErr] = useState("");
+  // Ceux qui dorment déjà chez moi : je ne descends pas en dessous, et
+  // retirer mon offre les libère — on demande avant.
+  const taken = seatsUsed(ev, "hosting", me);
+  const booked = (ev.seats?.hosting || []).filter((x) => x.host === me).length;
+  const releaseOk = () => !booked || !offersSeats(ev, "hosting", me) ||
+    window.confirm(`${booked} personne${booked > 1 ? "s sont inscrites" : " est inscrite"} chez toi : ${booked > 1 ? "elles seront libérées et prévenues" : "elle sera libérée et prévenue"}. Continuer ?`);
   const save = () => {
-    actions.setHosting(ev.id, { seeking, spots: seeking ? 0 : (Number(spots) || 0) });
+    const n = seeking ? 0 : (Number(spots) || 0);
+    if (!seeking && n < taken) { setErr(`${taken} places sont déjà prises : retire quelqu'un d'abord.`); return; }
+    if (seeking && !releaseOk()) return;
+    setErr("");
+    actions.setHosting(ev.id, { seeking, spots: n });
     setEditing(false);
   };
   return (
     <section className="block">
       <div className="block-head"><BedDouble size={17} /> Qui peut héberger ?</div>
-      {(offered > 0 || seekers > 0) && (
-        <div className="tp-summary">
-          {offered > 0 && <span>🛏️ {offered} place{offered > 1 ? "s" : ""} proposée{offered > 1 ? "s" : ""}</span>}
-          {seekers > 0 && <span>🙋 {seekers} cherche{seekers > 1 ? "nt" : ""} un lit</span>}
-        </div>
-      )}
       {list.length === 0 && !editing && <p className="block-hint">Dis si tu peux loger du monde, ou si tu cherches une place.</p>}
       {list.map((h) => (
         <div className="tprow" key={h.id}>
           <span className="tp-ic" style={{ background: h.seeking ? "#B45309" : "#0F766E" }}>
             {h.seeking ? <UserPlus size={16} /> : <BedDouble size={16} />}
           </span>
-          <div className="tp-info">
+          <div className="tp-info st-info">
             <b>{nameOf(h.by)}</b> · {h.seeking ? "Cherche un lit" : "Peut héberger"}
-            {!h.seeking && h.spots > 0 && <span className="soft"> ({h.spots} place{h.spots > 1 ? "s" : ""})</span>}
+            {!h.seeking && <SeatOffer ev={ev} me={me} kind="hosting" host={h.by} spots={Number(h.spots) || 0} actions={actions} />}
           </div>
         </div>
       ))}
@@ -1501,13 +1677,14 @@ function Hosting({ ev, me, actions }) {
               style={seeking ? { background: "#B45309", borderColor: "#B45309", color: "#fff" } : { color: "#B45309", borderColor: "#B4530955" }}
               onClick={() => setSeeking(true)}>Je cherche un lit</button>
           </div>
-          {!seeking && <input className="tp-seats" type="number" min="0" value={spots} placeholder="Places dispo" onChange={(e) => setSpots(e.target.value)} />}
-          <div className="tp-actions"><button className="btn-primary sm" onClick={save}>Enregistrer</button><button className="ghost-btn" onClick={() => setEditing(false)}>Annuler</button></div>
+          {!seeking && <input className="tp-seats" type="number" min={taken} value={spots} placeholder="Places dispo" onChange={(e) => setSpots(e.target.value)} />}
+          {err && <p className="st-err" role="alert">{err}</p>}
+          <div className="tp-actions"><button className="btn-primary sm" onClick={save}>Enregistrer</button><button className="ghost-btn" onClick={() => { setEditing(false); setErr(""); }}>Annuler</button></div>
         </div>
       ) : (
         <div className="tp-cta">
           <button className="btn-soft" onClick={() => setEditing(true)}>{mine ? "Modifier" : "Me positionner"}</button>
-          {mine && <button className="ghost-btn danger" onClick={() => actions.delHosting(ev.id)}>Retirer</button>}
+          {mine && <button className="ghost-btn danger" onClick={() => releaseOk() && actions.delHosting(ev.id)}>Retirer</button>}
         </div>
       )}
     </section>
@@ -2176,6 +2353,32 @@ a{text-decoration:none;color:inherit;}
 .polladd-f input{flex:none;width:100%;min-width:0;-webkit-appearance:none;appearance:none;}
 .polladd-f input::-webkit-date-and-time-value{min-width:0;width:100%;text-align:left;margin:0;}
 .tp-at{display:block;font-size:12.5px;color:var(--muted);margin-top:2px;}
+/* Le shotgun : décompte, inscrits, file d'attente, bouton pour réserver. */
+.st-info{flex:1;min-width:0;}
+.st-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px;}
+.st-dots{display:flex;flex-wrap:wrap;gap:4px;}
+.st-dots i{width:14px;height:6px;border-radius:3px;background:var(--line);}
+.st-dots i.on{background:#0F766E;}
+.st-count{font-weight:700;font-size:13px;font-variant-numeric:tabular-nums;}
+.st-count.full{color:#DC2626;}
+.st-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;}
+.st-tag{display:inline-flex;align-items:center;gap:3px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:1px 7px;font-size:12.5px;color:var(--ink);}
+.st-tag.mine{border-color:#0F766E66;background:#F0FDFA;font-weight:600;gap:4px;padding-right:4px;}
+.st-tag.mine.wait{border-color:#FDBA74;background:#FFF7ED;}
+.st-plus{font-size:11px;font-weight:700;padding:0 5px;border-radius:6px;border:1px dashed var(--muted);color:var(--muted);line-height:16px;}
+.st-plus.on{border-style:solid;border-color:var(--ink);background:var(--ink);color:#fff;}
+.st-x{display:inline-flex;color:var(--muted);padding:1px;border-radius:5px;}
+.st-x:hover{background:#FEE2E2;color:#DC2626;}
+.st-queue{margin-top:8px;border:1px solid #FED7AA;background:#FFF7ED;border-radius:12px;padding:8px 10px;font-size:13px;}
+.st-queue-head{display:flex;align-items:center;gap:5px;font-weight:700;color:#92400E;margin-bottom:4px;}
+.st-queue-row{display:flex;align-items:center;gap:6px;padding:2px 0;}
+.st-queue-row > b{width:18px;height:18px;border-radius:50%;background:#FDBA74;color:#fff;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}
+.st-queue-hint{color:#92400E;opacity:.8;font-size:12px;margin-top:4px;line-height:1.35;}
+.st-act{display:inline-flex;align-items:center;gap:6px;margin-top:10px;font-size:13px;font-weight:700;padding:6px 11px;border-radius:10px;border:1.5px solid #0F766E;color:#0F766E;background:var(--card);}
+.st-act.wait{color:#B45309;border-color:#FDBA74;background:#FFF7ED;}
+.st-act:disabled,.st-plus:disabled,.st-x:disabled{opacity:.5;cursor:default;}
+.st-soft{color:var(--muted);font-size:12.5px;margin:8px 0 0;}
+.st-err{color:#DC2626;font-size:12.5px;font-weight:600;margin:6px 0 0;}
 .tp-time{display:flex;flex-direction:column;gap:6px;margin-top:8px;font-size:13.5px;font-weight:600;}
 .tp-time em{font-style:normal;font-weight:400;color:var(--muted);}
 .tp-when{display:grid;grid-template-columns:1.4fr 1fr;gap:8px;}
