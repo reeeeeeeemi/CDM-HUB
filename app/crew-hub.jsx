@@ -389,21 +389,28 @@ export function QuickAdd({ me, group, scale, onClose }) {
   );
 }
 
+/** La vue du hub d'après l'URL ; `fallback` hors des deux onglets du hub. */
+const viewOf = (path, fallback) => (path === "/agenda" ? "cal" : path === "/" ? "list" : fallback);
+
 // ---------- app ----------
 /**
  * `me` vient du compte connecté (voir app/page.tsx). Quand il est fourni,
  * l'écran Onboarding ne s'affiche plus : l'identité est déjà connue.
  *
- * `view` dit quel onglet de la barre du bas on regarde : la liste (/) ou le
- * calendrier (/agenda).
+ * `view` dit quel onglet de la barre du bas on ouvre : la liste (/) ou le
+ * calendrier (/agenda). Passer de l'un à l'autre se fait ensuite dans la
+ * page, sans repasser par le serveur : les données sont déjà là.
  *
  * @param {{ me?: string | null, meName?: string, notifyCity?: string,
  *          initialEvent?: string | null, openChat?: boolean, openPoll?: "date" | "place",
  *          group: import("@/lib/group").Group,
  *          groups?: import("@/lib/group").GroupChip[], remember?: boolean, view?: "list" | "cal" }} props
  */
-export default function App({ me: meFromAuth = null, meName = "", notifyCity = "", initialEvent = null, openChat = false, openPoll = undefined, group, groups = [], remember = false, view = "list" }) {
+export default function App({ me: meFromAuth = null, meName = "", notifyCity = "", initialEvent = null, openChat = false, openPoll = undefined, group, groups = [], remember = false, view: initialView = "list" }) {
   const [me, setMe] = useState(meFromAuth);
+  // L'URL fait foi : un retour arrière peut ramener cette page sur /agenda
+  // alors qu'elle avait été servie pour /.
+  const [view, setView] = useState(() => viewOf(typeof window === "undefined" ? "" : window.location.pathname, initialView));
   const cities = useMemo(() => ({
     list: group.cities.map((c) => c.name),
     has: (name) => group.cities.some((c) => c.name === name),
@@ -454,6 +461,7 @@ export default function App({ me: meFromAuth = null, meName = "", notifyCity = "
     const onPop = () => {
       const m = window.location.pathname.match(/^\/event\/([^/]+)/);
       setSelected(m ? m[1] : null);
+      setView((v) => viewOf(window.location.pathname, v));
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -569,6 +577,19 @@ export default function App({ me: meFromAuth = null, meName = "", notifyCity = "
     setModal(null);
     await persist(() => createEvent(row, me, group.id));
   };
+
+  /**
+   * Events ↔ Agenda : l'URL change pour le retour du navigateur et le lien,
+   * mais rien ne part au serveur. Les autres onglets naviguent normalement.
+   */
+  const switchTab = useCallback((tab) => {
+    if (tab !== "events" && tab !== "agenda") return false;
+    const href = tab === "agenda" ? "/agenda" : "/";
+    if (window.location.pathname !== href) window.history.pushState({}, "", href);
+    setView(tab === "agenda" ? "cal" : "list");
+    window.scrollTo({ top: 0 });
+    return true;
+  }, []);
 
   const openNew = useCallback((scale) => {
     setNewScale(scale);
@@ -877,7 +898,7 @@ export default function App({ me: meFromAuth = null, meName = "", notifyCity = "
       )}
       {/* Pas sur la fiche : on y entre et on en ressort, ce n'est pas un onglet. */}
       {!selectedEvent && (
-        <BottomNav active={view === "cal" ? "agenda" : "events"} onAdd={openNew} dot={!loading && needsYou(events, me)} />
+        <BottomNav active={view === "cal" ? "agenda" : "events"} onAdd={openNew} onTab={switchTab} dot={!loading && needsYou(events, me)} />
       )}
       {modal === "event" && <EventForm defScale={newScale} defCity={city !== "all" ? city : ""} onClose={closeModal} onSave={addEvent} places={places} savedPlaces={savedPlaces} />}
       {news && !modal && !loading && <WhatsNew onClose={closeNews} />}
