@@ -62,9 +62,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Version fixée : « latest » oblige à interroger GitHub à chaque
+      # passage, qui refuse quand trop de PR tournent en même temps. À
+      # monter à la main, en même temps que l'action elle-même.
       - uses: supabase/setup-cli@v3
         with:
-          version: latest
+          version: 3.6.0
 
       # Une base Supabase locale, vide, dans un dossier à part : le CLI
       # n'y voit pas supabase/migrations, et le schéma vient d'install.sql,
