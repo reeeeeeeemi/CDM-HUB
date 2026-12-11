@@ -100,8 +100,8 @@ export async function readViewer(prefer?: string): Promise<Viewer | null> {
  * L'app elle-même. `initialEvent` ouvre directement une fiche : c'est ce qui
  * arrive quand on suit un lien partagé ou qu'on touche une notification.
  */
-export function Hub({ viewer, initialEvent, openChat = false, view = "list" }: {
-  viewer: Viewer; initialEvent?: string; openChat?: boolean;
+export function Hub({ viewer, initialEvent, openChat = false, openPoll, view = "list" }: {
+  viewer: Viewer; initialEvent?: string; openChat?: boolean; openPoll?: "date" | "place";
   /** L'onglet de la barre du bas : Events (/) ou Agenda (/agenda). */
   view?: "list" | "cal";
 }) {
@@ -114,6 +114,7 @@ export function Hub({ viewer, initialEvent, openChat = false, view = "list" }: {
       notifyCity={viewer.city}
       initialEvent={initialEvent}
       openChat={openChat}
+      openPoll={openPoll}
       group={viewer.group!}
       groups={viewer.groups}
       remember={viewer.remember}

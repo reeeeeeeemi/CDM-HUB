@@ -398,10 +398,11 @@ export function QuickAdd({ me, group, scale, onClose }) {
  * calendrier (/agenda).
  *
  * @param {{ me?: string | null, meName?: string, notifyCity?: string,
- *          initialEvent?: string | null, openChat?: boolean, group: import("@/lib/group").Group,
+ *          initialEvent?: string | null, openChat?: boolean, openPoll?: "date" | "place",
+ *          group: import("@/lib/group").Group,
  *          groups?: import("@/lib/group").GroupChip[], remember?: boolean, view?: "list" | "cal" }} props
  */
-export default function App({ me: meFromAuth = null, meName = "", notifyCity = "", initialEvent = null, openChat = false, group, groups = [], remember = false, view = "list" }) {
+export default function App({ me: meFromAuth = null, meName = "", notifyCity = "", initialEvent = null, openChat = false, openPoll = undefined, group, groups = [], remember = false, view = "list" }) {
   const [me, setMe] = useState(meFromAuth);
   const cities = useMemo(() => ({
     list: group.cities.map((c) => c.name),
@@ -850,7 +851,7 @@ export default function App({ me: meFromAuth = null, meName = "", notifyCity = "
             </div>
           )}
           {selectedEvent ? (
-            <EventDetail openChat={openChat && selectedEvent.id === initialEvent} ev={selectedEvent} me={me} members={members} actions={actions} onBack={closeEvent} onEdit={() => setModal("edit")} places={places} savedPlaces={savedPlaces} />
+            <EventDetail openChat={openChat && selectedEvent.id === initialEvent} openPoll={selectedEvent.id === initialEvent ? openPoll : undefined} ev={selectedEvent} me={me} members={members} actions={actions} onBack={closeEvent} onEdit={() => setModal("edit")} places={places} savedPlaces={savedPlaces} />
           ) : (
             <>
           <main className="wrap">
@@ -951,7 +952,7 @@ function Header({ onHome, group, groups }) {
 }
 
 // ---------- event detail ----------
-function EventDetail({ ev, me, members, actions, onBack, onEdit, places, savedPlaces, openChat = false }) {
+function EventDetail({ ev, me, members, actions, onBack, onEdit, places, savedPlaces, openChat = false, openPoll = undefined }) {
   const [confirmDel, setConfirmDel] = useState(false);
   const cities = useCities();
   const [shared, setShared] = useState(false);
@@ -1079,8 +1080,8 @@ function EventDetail({ ev, me, members, actions, onBack, onEdit, places, savedPl
 
         {modOn(ev, "transport") && <Transport ev={ev} me={me} actions={actions} />}
         {modOn(ev, "hosting") && <Hosting ev={ev} me={me} actions={actions} />}
-        {modOn(ev, "datePoll") && <DatePoll ev={ev} me={me} isCreator={isCreator} actions={actions} />}
-        {modOn(ev, "placePoll") && <PlacePoll ev={ev} me={me} isCreator={isCreator} actions={actions} places={places} savedPlaces={savedPlaces} />}
+        {modOn(ev, "datePoll") && <DatePoll ev={ev} me={me} isCreator={isCreator} actions={actions} focus={openPoll === "date"} />}
+        {modOn(ev, "placePoll") && <PlacePoll ev={ev} me={me} isCreator={isCreator} actions={actions} places={places} savedPlaces={savedPlaces} focus={openPoll === "place"} />}
         {modOn(ev, "todos") && <TodoList ev={ev} me={me} actions={actions} kind="todo" />}
         {modOn(ev, "courses") && <TodoList ev={ev} me={me} actions={actions} kind="course" />}
 
@@ -1357,8 +1358,60 @@ function Transport({ ev, me, actions }) {
   );
 }
 
+// ---------- sondages : le gagnant, et l'arrivée depuis une relance ----------
+/**
+ * Arrivé d'une relance (?poll=date|place), la fiche se place sur le
+ * sondage et le fait briller un instant : c'est là qu'on tranche.
+ */
+function usePollFocus(focus) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!focus || !ref.current) return;
+    const el = ref.current;
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    el.classList.add("poll-focus");
+    const t = setTimeout(() => el.classList.remove("poll-focus"), 2400);
+    return () => clearTimeout(t);
+  }, [focus]);
+  return ref;
+}
+
+/**
+ * Pour le créateur, tant que rien n'est fixé : l'option en tête et de quoi
+ * l'appliquer d'un geste. En cas d'égalité, un bouton par option ex aequo —
+ * c'est à lui de trancher. Rien tant que personne n'a voté.
+ *
+ * `poll` arrive trié, le plus de votes d'abord.
+ */
+function PollWinner({ poll, labelOf, what, onPick }) {
+  const top = poll[0]?.votes.length || 0;
+  if (top === 0) return null;
+  const leaders = poll.filter((o) => o.votes.length === top);
+  const votes = `${top} vote${top > 1 ? "s" : ""}`;
+  if (leaders.length === 1) {
+    const o = leaders[0];
+    return (
+      <div className="poll-win">
+        <span className="poll-win-txt">🏆 <b>{labelOf(o)}</b> en tête · {votes}</span>
+        <button className="poll-win-btn" onClick={() => onPick(o)}><Lock size={14} /> Fixer {what}</button>
+      </div>
+    );
+  }
+  return (
+    <div className="poll-win">
+      <span className="poll-win-txt">⚖️ Égalité à {votes} : à toi de trancher</span>
+      <div className="poll-win-tie">
+        {leaders.map((o) => (
+          <button key={o.id} className="poll-win-btn" onClick={() => onPick(o)}><Lock size={14} /> {labelOf(o)}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // ---------- sondage de lieu ----------
-function PlacePoll({ ev, me, isCreator, actions, places, savedPlaces }) {
+function PlacePoll({ ev, me, isCreator, actions, places, savedPlaces, focus = false }) {
+  const ref = usePollFocus(focus);
   const [label, setLabel] = useState("");
   const [url, setUrl] = useState("");
   const [placeId, setPlaceId] = useState("");
@@ -1368,9 +1421,11 @@ function PlacePoll({ ev, me, isCreator, actions, places, savedPlaces }) {
     actions.addPlace(ev.id, label.trim(), url.trim(), placeId);
     setLabel(""); setUrl(""); setPlaceId("");
   };
+  const lock = (o) => window.confirm(`Figer « ${o.label} » ? Les présents seront prévenus.`) && actions.lockPlace(ev.id, o.id);
   return (
-    <section className="block">
+    <section className="block" ref={ref}>
       <div className="block-head"><MapPinned size={17} /> Sondage de lieu</div>
+      {isCreator && !ev.place && <PollWinner poll={poll} labelOf={(o) => o.label} what="ce lieu" onPick={lock} />}
       {poll.length === 0 && <p className="block-hint">Proposez des endroits avec leur lien Maps, chacun vote. Le créateur fige le gagnant.</p>}
       {ev.place && poll.length > 0 && <p className="block-hint">Lieu fixé : {ev.place}. Vous pouvez proposer autre chose.</p>}
       {poll.map((o) => {
@@ -1384,7 +1439,7 @@ function PlacePoll({ ev, me, isCreator, actions, places, savedPlaces }) {
               {o.votes.length > 0 && <div className="pollnames">{o.votes.map(nameOf).join(", ")}</div>}
             </div>
             {isCreator && <button className="polllock" aria-label="Figer ce lieu" title="Figer ce lieu"
-              onClick={() => window.confirm(`Figer « ${o.label} » ? Les présents seront prévenus.`) && actions.lockPlace(ev.id, o.id)}><Lock size={14} /></button>}
+              onClick={() => lock(o)}><Lock size={14} /></button>}
             {(isCreator || (o.by ?? o.votes[0]) === me) && <button className="tododel" aria-label="Retirer ce lieu" title="Retirer ce lieu" onClick={() => actions.delPlace(ev.id, o.id)}><X size={15} /></button>}
           </div>
         );
@@ -1460,7 +1515,8 @@ function Hosting({ ev, me, actions }) {
 }
 
 // ---------- sondage de dates ----------
-function DatePoll({ ev, me, isCreator, actions }) {
+function DatePoll({ ev, me, isCreator, actions, focus = false }) {
+  const ref = usePollFocus(focus);
   const isBig = (ev.scale || "daily") === "big";
   const [d, setD] = useState("");
   const [d2, setD2] = useState("");
@@ -1471,9 +1527,11 @@ function DatePoll({ ev, me, isCreator, actions }) {
     actions.addDate(ev.id, d, isBig && d2 && d2 !== d ? d2 : "");
     setD(""); setD2("");
   };
+  const lock = (o) => window.confirm(`Figer ${pollRange(o.date, o.endDate)} ? Les présents seront prévenus.`) && actions.lockDate(ev.id, o.id);
   return (
-    <section className="block">
+    <section className="block" ref={ref}>
       <div className="block-head"><CalendarClock size={17} /> Sondage de dates</div>
+      {isCreator && !ev.date && <PollWinner poll={poll} labelOf={(o) => pollRange(o.date, o.endDate)} what="cette date" onPick={lock} />}
       {!ev.date && poll.length === 0 && <p className="block-hint">Pas encore de date. Proposez des créneaux, chacun vote pour ses dispos.</p>}
       {ev.date && <p className="block-hint">Date fixée : {fmtRange(ev.date, ev.endDate)}. Vous pouvez proposer d&apos;autres créneaux.</p>}
       {poll.map((o) => {
@@ -1486,7 +1544,7 @@ function DatePoll({ ev, me, isCreator, actions }) {
               {o.votes.length > 0 && <div className="pollnames">{o.votes.map(nameOf).join(", ")}</div>}
             </div>
             {isCreator && <button className="polllock" aria-label="Figer ce créneau" title="Figer ce créneau"
-              onClick={() => window.confirm(`Figer ${pollRange(o.date, o.endDate)} ? Les présents seront prévenus.`) && actions.lockDate(ev.id, o.id)}><Lock size={14} /></button>}
+              onClick={() => lock(o)}><Lock size={14} /></button>}
             {(isCreator || (o.by ?? o.votes[0]) === me) && <button className="tododel" aria-label="Retirer ce créneau" title="Retirer ce créneau" onClick={() => actions.delDate(ev.id, o.id)}><X size={15} /></button>}
           </div>
         );
@@ -2098,6 +2156,12 @@ a{text-decoration:none;color:inherit;}
 .tp-cta{display:flex;align-items:center;gap:10px;margin-top:12px;}
 .btn-soft{background:var(--accent-soft);color:var(--accent);font-weight:600;font-size:14px;padding:10px 16px;border-radius:12px;}
 
+.poll-win{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 12px;margin-bottom:10px;border-radius:12px;background:var(--accent-soft);}
+.poll-win-txt{flex:1;min-width:0;font-size:14px;line-height:1.35;}
+.poll-win-tie{display:flex;flex-wrap:wrap;gap:6px;width:100%;}
+.poll-win-btn{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:10px;background:var(--accent);color:#fff;font-weight:700;font-size:13px;}
+.block.poll-focus{animation:pollfocus 2.4s ease-out;}
+@keyframes pollfocus{0%,40%{box-shadow:0 0 0 3px var(--accent);}100%{box-shadow:0 0 0 3px transparent;}}
 .pollrow{display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);}
 .pollvote{display:flex;align-items:center;gap:5px;flex-shrink:0;padding:10px 12px;border:2px solid var(--line);border-radius:11px;font-weight:700;font-size:13px;color:var(--muted);transition:.12s;}
 .pollvote.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);}
