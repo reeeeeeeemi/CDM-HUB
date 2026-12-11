@@ -106,7 +106,8 @@ export default function GroupPage({ me, isAdmin, group, members, onSave, onSetRo
   return (
     <div className="rg">
       <header className="rg-head">
-        <Link className="rg-back" href="/" aria-label="Revenir au hub">
+        {/* Une sous-page de Moi : la flèche y ramène. */}
+        <Link className="rg-back" href="/moi" aria-label="Revenir à Moi">
           <ChevronLeft size={19} strokeWidth={2.4} />
         </Link>
         <h1>Le groupe</h1>

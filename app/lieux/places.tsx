@@ -1,10 +1,9 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
 import { cityEmoji, type City } from "@/lib/group";
 import {
-  ChevronLeft, ChevronDown, Search, MapPin, KeyRound, Building, Pencil, Trash2, Plus, Copy, Navigation, X, Wifi,
+  ChevronDown, Search, MapPin, KeyRound, Building, Pencil, Trash2, Plus, Copy, Navigation, X, Wifi,
 } from "lucide-react";
 
 type PlaceFields = { name: string; address: string; doorCode: string; access: string; wifiName: string; wifiPassword: string; city: string; isHome: boolean };
@@ -122,9 +121,7 @@ export default function Places({ viewer, cities, places, onSave, onDelete }: Pro
   return (
     <div className="rg">
       <header className="rg-head">
-        <Link className="rg-back" href="/" aria-label="Revenir au hub">
-          <ChevronLeft size={19} strokeWidth={2.4} />
-        </Link>
+        {/* Un onglet de la barre du bas : pas de flèche retour. */}
         <h1>Nos lieux</h1>
       </header>
 

@@ -6,8 +6,9 @@ import { deleteGroup, leaveGroup, removeMember, setMemberRole, updateGroup } fro
 
 import { NotYet, readViewer } from "../hub";
 import GroupPage from "./group";
+import TabNav from "../tab-nav";
 import "../login/login.css";
-import "../reglages/reglages.css";
+import "../moi/reglages.css";
 import "../groupes/groupes.css";
 import "./groupe.css";
 
@@ -36,6 +37,7 @@ export default async function Page() {
   }));
 
   return (
+    <>
     <GroupPage
       me={viewer.id}
       isAdmin={viewer.role === "admin"}
@@ -48,5 +50,8 @@ export default async function Page() {
       onDelete={deleteGroup.bind(null, group.id)}
       onInvite={createInvite.bind(null, group.id)}
     />
+    {/* Une sous-page de Moi : c'est son onglet qui reste allumé. */}
+    <TabNav active="moi" me={viewer.id} group={group} />
+    </>
   );
 }

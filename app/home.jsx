@@ -5,11 +5,11 @@
  *
  *   · « À toi de jouer » : ce qui attend un geste de ta part — répondre se
  *     fait sur place, un vote de date ouvre la fiche
- *   · une bascule Liste / Calendrier
- *       Liste : l'agenda, « Cette semaine » puis un intercalaire par mois,
- *       chacun se replie ; ta réponse en pastille sur chaque ligne
- *       Calendrier : le mois, chaque event en barre de la couleur de ta
- *       réponse ; un refus n'y figure pas, il reste dans la liste
+ *   · selon l'onglet de la barre du bas :
+ *       Events (/) : l'agenda, « Cette semaine » puis un intercalaire par
+ *       mois, chacun se replie ; ta réponse en pastille sur chaque ligne
+ *       Agenda (/agenda) : le mois, chaque event en barre de la couleur de
+ *       ta réponse ; un refus n'y figure pas, il reste dans la liste
  */
 
 import React, { useMemo, useState } from "react";
@@ -47,11 +47,12 @@ const mondayOf = (d) => addDays(d, -((d.getDay() + 6) % 7));
  * Ce qui attend un geste de ta part, sur les plans à venir : un sondage de
  * date où tu n'as pas voté, sinon une réponse que tu n'as pas donnée. Un
  * seul motif par event, le plus urgent. Le lieu, lui, ne réclame rien : il
- * se règle sans toi.
+ * se règle sans toi. Un plan où tu t'es dit pas dispo ne réclame plus rien
+ * non plus, même si sa date se vote encore.
  */
 function toPlay(events, me) {
   return events
-    .filter((ev) => !isPast(ev))
+    .filter((ev) => !isPast(ev) && ev.rsvps?.[me] !== "out")
     .flatMap((ev) => {
       const votedDate = (ev.datePoll || []).some((o) => o.votes.includes(me));
       if (!ev.date && (ev.datePoll || []).length > 0 && !votedDate) return [{ ev, why: "Vote pour la date", icon: CalendarClock }];
@@ -309,19 +310,22 @@ function Calendar({ events, me, group, onOpen }) {
   );
 }
 
-export default function Home({ events, filtered, me, group, onOpen, onRsvp, cityBar = null }) {
-  const [tab, setTab] = useState("list");
+/**
+ * Le point rouge de l'onglet Events : un plan attend ta réponse, ou un chat
+ * a parlé depuis ton dernier passage.
+ */
+export function needsYou(events, me) {
+  return events.some((ev) => ev.unread > 0) || toPlay(events, me).length > 0;
+}
+
+export default function Home({ view = "list", events, filtered, me, group, onOpen, onRsvp, cityBar = null }) {
   return (
     <div className="hm">
       <style>{CSS}</style>
       <ToPlay events={events} me={me} onOpen={onOpen} onRsvp={onRsvp} />
-      <div className="seg hm-tabs">
-        <button className={tab === "list" ? "on" : ""} onClick={() => setTab("list")}>Liste</button>
-        <button className={tab === "cal" ? "on" : ""} onClick={() => setTab("cal")}>Calendrier</button>
-      </div>
       {/* Le filtre de ville ne vaut que pour la liste : le calendrier est ton
           emploi du temps, toutes villes confondues. */}
-      {tab === "list" ? <>{cityBar}<Agenda events={filtered} me={me} group={group} onOpen={onOpen} /></>
+      {view === "list" ? <>{cityBar}<Agenda events={filtered} me={me} group={group} onOpen={onOpen} /></>
         : <Calendar events={events} me={me} group={group} onOpen={onOpen} />}
     </div>
   );
@@ -390,6 +394,5 @@ const CSS = `
 .hm-bar.cl{border-top-left-radius:0;border-bottom-left-radius:0;margin-left:0;}
 .hm-bar.cr{border-top-right-radius:0;border-bottom-right-radius:0;margin-right:0;}
 .hm-dayl{margin-top:6px;}
-.hm-tabs{margin:0 0 14px;}
 
 `;

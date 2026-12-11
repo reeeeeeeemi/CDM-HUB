@@ -5,8 +5,9 @@ import { deletePlace, savePlace } from "@/lib/actions/places";
 
 import { NotYet, readViewer } from "../hub";
 import Places from "./places";
+import TabNav from "../tab-nav";
 import "../login/login.css";
-import "../reglages/reglages.css";
+import "../moi/reglages.css";
 import "./lieux.css";
 
 export default async function Page() {
@@ -57,7 +58,10 @@ export default async function Page() {
   }));
 
   return (
-    <Places viewer={viewer} cities={group.cities} places={places}
-      onSave={savePlace.bind(null, group.id)} onDelete={deletePlace} />
+    <>
+      <Places viewer={viewer} cities={group.cities} places={places}
+        onSave={savePlace.bind(null, group.id)} onDelete={deletePlace} />
+      <TabNav active="lieux" me={viewer.id} group={group} />
+    </>
   );
 }

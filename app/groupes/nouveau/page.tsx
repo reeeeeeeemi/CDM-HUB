@@ -4,7 +4,7 @@ import { createGroup } from "@/lib/actions/group";
 
 import { readViewer } from "../../hub";
 import NewGroupForm from "./form";
-import "../../reglages/reglages.css";
+import "../../moi/reglages.css";
 import "../groupes.css";
 
 /**

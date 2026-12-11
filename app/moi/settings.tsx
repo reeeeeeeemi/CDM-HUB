@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ChevronLeft, Bell, Users, UserPen, Link2 } from "lucide-react";
+import { Bell, Users, UserPen, Link2, LogOut } from "lucide-react";
 
 import { usePush, PREFS } from "@/lib/use-push";
 import type { City } from "@/lib/group";
@@ -11,7 +11,7 @@ type Member = { id: string; pseudo: string; city: string };
 type Prefs = Record<string, boolean>;
 
 type Props = {
-  viewer: { id: string; email: string; pseudo: string };
+  viewer: { id: string; email: string; pseudo: string; city: string };
   group: { name: string; cities: City[] };
   isAdmin: boolean;
   muted: boolean;
@@ -25,11 +25,13 @@ type Props = {
   onSetPseudo: (pseudo: string) => Promise<{ error?: string }>;
   onSetBirthday: (date: string) => Promise<{ error?: string }>;
   onInvite: () => Promise<{ url?: string; error?: string }>;
+  onSetCity: (city: string) => Promise<{ error?: string } | void>;
+  onSignOut: () => Promise<void>;
 };
 
 export default function Settings({
   viewer, group, isAdmin, muted, onSetMuted, members, cities, prefs, birthday,
-  onSetCities, onSetPrefs, onSetPseudo, onSetBirthday, onInvite,
+  onSetCities, onSetPrefs, onSetPseudo, onSetBirthday, onInvite, onSetCity, onSignOut,
 }: Props) {
   const push = usePush();
 
@@ -43,6 +45,7 @@ export default function Settings({
   const [err, setErr] = useState("");
   const [invite, setInvite] = useState("");
   const [quiet, setQuiet] = useState(muted);
+  const [home, setHome] = useState(viewer.city);
 
   const flash = (msg: string) => {
     setSaved(msg);
@@ -66,6 +69,14 @@ export default function Settings({
     const next = !quiet;
     setQuiet(next);
     onSetMuted(next).then((r) => (r?.error ? setErr(r.error) : flash(next ? `${group.name} coupé` : `${group.name} réactivé`)));
+  };
+
+  // Ma ville : celle qui figure toujours parmi les filtres de l'accueil. Ce
+  // n'est pas celle des notifications, qui se cochent plus bas.
+  const pickHome = (c: string) => {
+    const next = home === c ? "" : c;
+    setHome(next);
+    onSetCity(next).then((r) => (r?.error ? setErr(r.error) : flash(next ? `Ville : ${next}` : "Ville retirée")));
   };
 
   const saveName = async () => {
@@ -101,13 +112,9 @@ export default function Settings({
 
   return (
     <div className="rg">
+      {/* Un onglet de la barre du bas : pas de flèche retour, la barre en tient lieu. */}
       <header className="rg-head">
-        {/* Une flèche seule : le mot « Retour » ne disait rien que la flèche
-            ne dise déjà, et volait la place du titre. */}
-        <Link className="rg-back" href="/" aria-label="Revenir au hub">
-          <ChevronLeft size={19} strokeWidth={2.4} />
-        </Link>
-        <h1>Réglages</h1>
+        <h1>Moi</h1>
       </header>
 
       {/* En bas de l'écran : la confirmation se voit où que l'on ait défilé. */}
@@ -130,6 +137,19 @@ export default function Settings({
           <span>Ton anniv <em>· le groupe sera prévenu le jour J</em></span>
           <input type="date" value={bday} onChange={(e) => pickBirthday(e.target.value)} />
         </label>
+        {group.cities.length > 0 && (
+          <div className="rg-field">
+            <span>Ma ville <em>· toujours parmi les filtres de l&apos;accueil</em></span>
+            <div className="rg-chips">
+              {group.cities.map((c) => (
+                <button key={c.name} type="button" aria-pressed={home === c.name}
+                  className={"rg-chip" + (home === c.name ? " on" : "")} onClick={() => pickHome(c.name)}>
+                  {c.emoji} {c.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <p className="rg-hint">
           Connecté avec {viewer.email}. Pour changer ton mot de passe, déconnecte-toi et utilise
           « Mot de passe oublié ».
@@ -228,6 +248,10 @@ export default function Settings({
           </>
         )}
       </section>
+
+      <form action={onSignOut}>
+        <button type="submit" className="rg-out"><LogOut size={16} /> Se déconnecter</button>
+      </form>
     </div>
   );
 }
