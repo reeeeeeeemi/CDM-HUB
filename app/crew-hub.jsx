@@ -6,7 +6,7 @@ import {
   X, Trash2, Sparkles, Wallet, MessageCircle, Link2,
   ExternalLink, ListTodo, CheckCircle2, Circle, CalendarClock, Lock,
   Car, Plane, TrainFront, UserPlus, Navigation, AlertTriangle, CalendarPlus,
-  House, Map as MapIcon, MapPinned, ShoppingCart, BedDouble, Share2, Pencil, BellRing, KeyRound, Building, Cake, Wifi, Copy,
+  House, Map as MapIcon, MapPinned, ShoppingCart, BedDouble, Share2, Pencil, BellRing, KeyRound, Building, Wifi, Copy,
   Hourglass,
 } from "lucide-react";
 
@@ -136,6 +136,81 @@ function birthdaysToday(birthdays) {
     const hit = (bm === m && bd === d) || (!leap && bm === 2 && bd === 29 && m === 2 && d === 28);
     return hit ? [{ id, age: y - by }] : [];
   });
+}
+
+/** « Rémi », « Rémi et Léa », « Rémi, Léa et Tom ». */
+function joinNames(names) {
+  return names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " et " + names.at(-1);
+}
+
+const CONFETTI_COLORS = ["#FDE047", "#FFFFFF", "#A5F3FC", "#FDBA74", "#C4B5FD"];
+// Tirés une fois pour toutes : la pluie est la même d'un rendu à l'autre.
+const CONFETTI = Array.from({ length: 28 }, (_, i) => ({
+  left: (i * 37) % 100,
+  delay: ((i * 53) % 90) / 100,
+  dur: 1.6 + ((i * 29) % 10) / 10,
+  rot: (i * 71) % 360,
+  color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+}));
+
+/**
+ * La carte du jour J, en tête de l'accueil. Une seule carte même à plusieurs
+ * fêtés ; la personne fêtée y lit un mot pour elle. Les confettis ne tombent
+ * qu'à la première ouverture du jour, sur cet appareil.
+ */
+function BirthdayCard({ people, me }) {
+  const [burst, setBurst] = useState(false);
+  const ids = people.map((p) => p.id).join(",");
+
+  useEffect(() => {
+    if (!ids) return;
+    const now = new Date();
+    const key = `bday-confetti:${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+    try {
+      if (localStorage.getItem(key)) return;
+    } catch { /* stockage bloqué : la fête sans confettis */ return; }
+    // Un temps pour que la carte soit à l'écran avant la pluie. Le jour n'est
+    // marqué qu'au départ des confettis : un effet annulé avant ne le grille pas.
+    const start = setTimeout(() => {
+      try { localStorage.setItem(key, "1"); } catch { /* tant pis */ }
+      setBurst(true);
+    }, 200);
+    const stop = setTimeout(() => setBurst(false), 3700);
+    return () => { clearTimeout(start); clearTimeout(stop); };
+  }, [ids]);
+
+  if (!people.length) return null;
+  const mine = people.find((p) => p.id === me);
+  const others = people.filter((p) => p.id !== me);
+
+  let title, sub;
+  if (mine) {
+    title = <>Joyeux anniv <b>{nameOf(me)}</b> !</>;
+    sub = `${mine.age} ans aujourd'hui. Toute la bande pense à toi.`;
+    if (others.length) sub += ` Et c'est aussi celui de ${joinNames(others.map((p) => nameOf(p.id)))}.`;
+  } else {
+    title = <>C&apos;est l&apos;anniv de <b>{joinNames(others.map((p) => nameOf(p.id)))}</b></>;
+    sub = others.length === 1
+      ? `${others[0].age} ans aujourd'hui`
+      : others.map((p) => `${nameOf(p.id)} ${p.age} ans`).join(" · ");
+  }
+
+  return (
+    <section className="bday" aria-label="Anniversaire du jour">
+      {burst && (
+        <div className="bday-confetti" aria-hidden="true">
+          {CONFETTI.map((c, i) => (
+            <i key={i} style={{ left: c.left + "%", background: c.color, animationDelay: c.delay + "s", animationDuration: c.dur + "s", "--r": c.rot + "deg" }} />
+          ))}
+        </div>
+      )}
+      <span className="bday-cake" aria-hidden="true">🎂</span>
+      <div className="bday-text">
+        <h2>{title}</h2>
+        <p>{sub}</p>
+      </div>
+    </section>
+  );
 }
 
 function fmtDate(d) {
@@ -956,9 +1031,7 @@ export default function App({ me: meFromAuth = null, meName = "", notifyCity = "
           ) : (
             <>
           <main className="wrap">
-                {birthdaysToday(BIRTHDAYS).map((b) => (
-                  <div className="bday" key={b.id}><Cake size={17} /> C&apos;est l&apos;anniv de <b>{nameOf(b.id)}</b> aujourd&apos;hui, {b.age} ans 🎉</div>
-                ))}
+                <BirthdayCard people={birthdaysToday(BIRTHDAYS)} me={me} />
                 <Home view={view} events={events} filtered={filtered} me={me} group={group} onOpen={openEvent} onRsvp={actions.rsvp}
                   cityBar={cities.list.length > 0 && (
                     // Un groupe sans villes n'a pas de filtre : tout s'affiche.
@@ -2424,8 +2497,17 @@ a{text-decoration:none;color:inherit;}
 .news{list-style:none;margin:0 0 18px;padding:0;display:flex;flex-direction:column;gap:12px;}
 .news li{display:flex;gap:11px;align-items:flex-start;font-size:14.5px;line-height:1.45;}
 .news-ic{flex-shrink:0;width:34px;height:34px;border-radius:10px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:17px;}
-.bday{display:flex;align-items:center;gap:9px;margin-bottom:12px;padding:12px 14px;border-radius:14px;background:var(--accent-soft);color:var(--ink);font-size:14px;}
-.bday svg{flex-shrink:0;color:var(--accent);}
+.bday{position:relative;overflow:hidden;display:flex;align-items:center;gap:14px;margin-bottom:14px;padding:18px 18px;border-radius:20px;
+  background:linear-gradient(135deg,#8F3416 0%,var(--accent) 55%,#D9673A 100%);color:#fff;box-shadow:0 8px 24px -10px rgba(180,69,31,.55);}
+.bday::after{content:"";position:absolute;right:-30px;top:-40px;width:140px;height:140px;border-radius:50%;background:rgba(255,255,255,.12);pointer-events:none;}
+.bday-cake{flex-shrink:0;display:flex;align-items:center;justify-content:center;width:56px;height:56px;border-radius:16px;background:rgba(255,255,255,.18);font-size:32px;line-height:1;}
+.bday-text{position:relative;z-index:1;min-width:0;}
+.bday h2{font-size:19px;font-weight:600;line-height:1.2;}
+.bday h2 b{font-weight:800;}
+.bday p{margin:4px 0 0;font-size:13.5px;line-height:1.35;opacity:.9;}
+.bday-confetti{position:absolute;inset:0;pointer-events:none;z-index:2;}
+.bday-confetti i{position:absolute;top:-12px;width:7px;height:11px;border-radius:2px;opacity:0;animation:bdayfall 2s cubic-bezier(.3,.6,.5,1) both;}
+@keyframes bdayfall{0%{opacity:1;transform:translateY(0) rotate(var(--r));}85%{opacity:1;}100%{opacity:0;transform:translateY(130px) rotate(calc(var(--r) + 540deg));}}
 .ac-item:hover{background:var(--bg);color:var(--accent);}
 .placeadd{display:flex;flex-direction:column;gap:8px;margin-top:12px;}
 .placeadd-row{display:flex;gap:8px;}
